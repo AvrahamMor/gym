@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { WARMUP_PLAN } from '../data/initialData';
 import {
@@ -14,95 +14,33 @@ import {
 import confetti from 'canvas-confetti';
 
 export function WarmupTab() {
-  const { weekCardioCount, addCardioLog, setCurrentTab } = useApp();
+  const {
+    weekCardioCount,
+    addCardioLog,
+    setCurrentTab,
+    warmupPhaseIdx,
+    warmupPhaseSecs,
+    warmupRunning,
+    toggleWarmup,
+    selectWarmupPhase,
+    nextWarmupPhase,
+    resetWarmup,
+    cardioSecs,
+    cardioRunning,
+    toggleCardio,
+    resetCardio,
+  } = useApp();
 
-  const [mode, setMode] = useState('warmup'); // warmup | cardio
-
-  // טיימר חימום
-  const [phaseIdx, setPhaseIdx] = useState(0);
-  const [phaseSecs, setPhaseSecs] = useState(WARMUP_PLAN.phases[0].durationSec);
-  const [warmupRunning, setWarmupRunning] = useState(false);
-
-  // טיימר אירובי
-  const [cardioSecs, setCardioSecs] = useState(25 * 60);
-  const [cardioRunning, setCardioRunning] = useState(false);
+  const [mode, setMode] = useState(() => (cardioRunning && !warmupRunning ? 'cardio' : 'warmup'));
   const [cardioNotes, setCardioNotes] = useState('הליכון במכון');
   const [cardioLogged, setCardioLogged] = useState(false);
 
-  const activePhase = WARMUP_PLAN.phases[phaseIdx];
-
-  const beep = () => {
-    try {
-      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = ctx.createOscillator();
-      osc.frequency.setValueAtTime(660, ctx.currentTime);
-      osc.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.35);
-    } catch {
-      // ignore audio error
-    }
-  };
-
-  useEffect(() => {
-    if (!warmupRunning) return undefined;
-    const id = setInterval(() => {
-      setPhaseSecs((prev) => {
-        if (prev <= 1) {
-          beep();
-          if (phaseIdx < WARMUP_PLAN.phases.length - 1) {
-            const next = phaseIdx + 1;
-            setPhaseIdx(next);
-            return WARMUP_PLAN.phases[next].durationSec;
-          }
-          setWarmupRunning(false);
-          confetti({ particleCount: 80, spread: 60 });
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(id);
-  }, [warmupRunning, phaseIdx]);
-
-  useEffect(() => {
-    if (!cardioRunning) return undefined;
-    const id = setInterval(() => {
-      setCardioSecs((prev) => {
-        if (prev <= 1) {
-          beep();
-          setCardioRunning(false);
-          confetti({ particleCount: 100, spread: 70 });
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(id);
-  }, [cardioRunning]);
+  const activePhase = WARMUP_PLAN.phases[warmupPhaseIdx] || WARMUP_PLAN.phases[0];
 
   const formatTime = (secs) => {
     const m = Math.floor(secs / 60);
     const s = secs % 60;
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  };
-
-  const resetWarmup = () => {
-    setWarmupRunning(false);
-    setPhaseIdx(0);
-    setPhaseSecs(WARMUP_PLAN.phases[0].durationSec);
-  };
-
-  const nextPhase = () => {
-    if (phaseIdx < WARMUP_PLAN.phases.length - 1) {
-      const next = phaseIdx + 1;
-      setPhaseIdx(next);
-      setPhaseSecs(WARMUP_PLAN.phases[next].durationSec);
-    } else {
-      setWarmupRunning(false);
-      setPhaseSecs(0);
-    }
   };
 
   const handleLogCardio = () => {
@@ -148,21 +86,17 @@ export function WarmupTab() {
         <div className="card p-5 space-y-5">
           <div>
             <h2 className="text-xl font-bold">חימום יומי של המאמן</h2>
-            <p className="text-[15px] text-muted mt-0.5">שלב {phaseIdx + 1} מתוך 3</p>
+            <p className="text-[15px] text-muted mt-0.5">שלב {warmupPhaseIdx + 1} מתוך 3</p>
           </div>
 
           <div className="grid grid-cols-3 gap-2">
             {WARMUP_PLAN.phases.map((p, idx) => {
-              const current = idx === phaseIdx;
-              const done = idx < phaseIdx || (current && phaseSecs === 0);
+              const current = idx === warmupPhaseIdx;
+              const done = idx < warmupPhaseIdx || (current && warmupPhaseSecs === 0);
               return (
                 <button
                   key={p.id}
-                  onClick={() => {
-                    setWarmupRunning(false);
-                    setPhaseIdx(idx);
-                    setPhaseSecs(p.durationSec);
-                  }}
+                  onClick={() => selectWarmupPhase(idx)}
                   className={`p-3 rounded-2xl border text-center transition-colors ${
                     current
                       ? 'bg-accent/15 border-accent text-white'
@@ -184,20 +118,20 @@ export function WarmupTab() {
               {activePhase.title} · קצב {activePhase.speed}
             </div>
             <div className="text-6xl font-bold tabular-nums tracking-wider py-2">
-              {formatTime(phaseSecs)}
+              {formatTime(warmupPhaseSecs)}
             </div>
             <p className="text-[15px] text-muted">{activePhase.notes}</p>
 
             <div className="flex items-center justify-center gap-3 pt-3">
               <button
-                onClick={() => setWarmupRunning(!warmupRunning)}
+                onClick={toggleWarmup}
                 className="flex items-center gap-2 bg-accent text-on-accent font-bold px-7 py-3.5 rounded-2xl text-base active:scale-95 transition-transform"
               >
                 {warmupRunning ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
                 {warmupRunning ? 'השהה' : 'התחל חימום'}
               </button>
               <button
-                onClick={nextPhase}
+                onClick={nextWarmupPhase}
                 className="p-3.5 bg-surface border border-line rounded-2xl"
                 aria-label="שלב הבא"
               >
@@ -252,17 +186,14 @@ export function WarmupTab() {
 
             <div className="flex items-center justify-center gap-3">
               <button
-                onClick={() => setCardioRunning(!cardioRunning)}
+                onClick={toggleCardio}
                 className="flex items-center gap-2 bg-accent text-on-accent font-bold px-7 py-3.5 rounded-2xl text-base active:scale-95 transition-transform"
               >
                 {cardioRunning ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
                 {cardioRunning ? 'השהה' : 'התחל אירובי'}
               </button>
               <button
-                onClick={() => {
-                  setCardioRunning(false);
-                  setCardioSecs(25 * 60);
-                }}
+                onClick={resetCardio}
                 className="p-3.5 bg-surface border border-line rounded-2xl"
                 aria-label="איפוס טיימר"
               >

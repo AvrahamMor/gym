@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { INITIAL_PROFILES, WORKOUT_DAYS } from '../data/initialData';
+import { INITIAL_PROFILES, WORKOUT_DAYS, WARMUP_PLAN } from '../data/initialData';
 import {
   fetchCloudState,
   syncStateToCloud,
@@ -8,11 +8,16 @@ import {
   saveFirebaseConfig,
 } from '../services/firebase';
 import { dateKey, startOfWeekKey, timeLabel } from '../utils/date';
+import confetti from 'canvas-confetti';
 
 const AppContext = createContext();
 
 const STORAGE_KEY = 'fitcouple_data_v1';
+const TIMERS_KEY = 'fitcouple_timers_v1';
 const DEFAULT_API_KEY = import.meta.env.VITE_GEMINI_API_KEY || '';
+
+const TOTAL_WARMUP_SEC = WARMUP_PLAN.phases.reduce((s, p) => s + p.durationSec, 0);
+const TOTAL_CARDIO_SEC = 25 * 60;
 
 const ACCENTS = {
   avraham: { accent: '#10b981', onAccent: '#04130d' },
@@ -20,6 +25,88 @@ const ACCENTS = {
 };
 
 const EMPTY_LOG = { completedSets: {}, weights: {}, reps: {}, finished: false };
+
+const DEFAULT_TIMERS = {
+  rest: { endAt: null, total: null },
+  warmup: { running: false, endAt: null, pausedRemaining: TOTAL_WARMUP_SEC },
+  cardio: { running: false, endAt: null, pausedRemaining: TOTAL_CARDIO_SEC },
+};
+
+function loadInitialTimers() {
+  try {
+    const saved = localStorage.getItem(TIMERS_KEY);
+    if (saved) {
+      const p = JSON.parse(saved);
+      return {
+        rest: { ...DEFAULT_TIMERS.rest, ...p.rest },
+        warmup: { ...DEFAULT_TIMERS.warmup, ...p.warmup },
+        cardio: { ...DEFAULT_TIMERS.cardio, ...p.cardio },
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_TIMERS;
+}
+
+function getWarmupBreakdown(totalRemainingSec) {
+  const clamped = Math.max(0, Math.min(TOTAL_WARMUP_SEC, totalRemainingSec));
+  if (clamped === 0) {
+    return { phaseIdx: WARMUP_PLAN.phases.length - 1, phaseSecs: 0 };
+  }
+  let suffixSum = 0;
+  for (let i = WARMUP_PLAN.phases.length - 1; i >= 0; i--) {
+    const dur = WARMUP_PLAN.phases[i].durationSec;
+    if (clamped <= suffixSum + dur) {
+      return { phaseIdx: i, phaseSecs: clamped - suffixSum };
+    }
+    suffixSum += dur;
+  }
+  return { phaseIdx: 0, phaseSecs: WARMUP_PLAN.phases[0].durationSec };
+}
+
+function getWarmupPhaseStartRemaining(phaseIdx) {
+  let sum = 0;
+  for (let i = phaseIdx; i < WARMUP_PLAN.phases.length; i++) {
+    sum += WARMUP_PLAN.phases[i].durationSec;
+  }
+  return sum;
+}
+
+let sharedAudioCtx = null;
+
+function unlockAudio() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+  } catch {
+    // ignore audio unlock errors
+  }
+}
+
+function playAlertBeep(freq = 880) {
+  try {
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    const osc = sharedAudioCtx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, sharedAudioCtx.currentTime);
+    osc.connect(sharedAudioCtx.destination);
+    osc.start();
+    osc.stop(sharedAudioCtx.currentTime + 0.35);
+  } catch {
+    // ignore audio error
+  }
+}
 
 function extractSyncPayload(source, fallback = {}) {
   return {
@@ -69,10 +156,11 @@ export function AppProvider({ children }) {
   const [prevTab, setPrevTab] = useState('today');
   const [activeDayId, setActiveDayId] = useState(null);
 
-  // טיימר מנוחה גלובלי
-  const [timerRemaining, setTimerRemaining] = useState(null);
-  const [timerTotal, setTimerTotal] = useState(null);
-  const [timerActive, setTimerActive] = useState(false);
+  // שעונים מבוססי זמן אמת (ממשיכים לרוץ גם כשיוצאים מהאפליקציה או נועלים מסך)
+  const [timers, setTimers] = useState(loadInitialTimers);
+  const [now, setNow] = useState(() => Date.now());
+  const timersRef = useRef(timers);
+  const lastWarmupPhaseRef = useRef(0);
 
   const [isCloudActive] = useState(() => isFirebaseActive());
   const [lastSyncTime, setLastSyncTime] = useState(null);
@@ -92,6 +180,101 @@ export function AppProvider({ children }) {
     root.style.setProperty('--accent', a.accent);
     root.style.setProperty('--on-accent', a.onAccent);
   }, [userId]);
+
+  // שמירת שעונים מקומית
+  useEffect(() => {
+    timersRef.current = timers;
+    try {
+      localStorage.setItem(TIMERS_KEY, JSON.stringify(timers));
+    } catch {
+      // ignore storage error
+    }
+  }, [timers]);
+
+  // סנכרון השעונים לפי שעון המכשיר + רענון מיידי בחזרה לאפליקציה (visibilitychange / focus)
+  const hasRunningTimer = Boolean(timers.rest.endAt || timers.warmup.running || timers.cardio.running);
+
+  useEffect(() => {
+    if (!hasRunningTimer) return undefined;
+
+    let wakeLock = null;
+    const requestWakeLock = async () => {
+      try {
+        if (document.visibilityState === 'visible' && navigator.wakeLock) {
+          wakeLock = await navigator.wakeLock.request('screen');
+        }
+      } catch {
+        // ignore unsupported wake lock
+      }
+    };
+    requestWakeLock();
+
+    const syncClock = () => {
+      const t = Date.now();
+      setNow(t);
+      const cur = timersRef.current;
+
+      let nextRest = null;
+      let nextWarmup = null;
+      let nextCardio = null;
+
+      if (cur.rest.endAt && cur.rest.endAt <= t) {
+        playAlertBeep(880);
+        nextRest = { endAt: null, total: null };
+      }
+
+      if (cur.warmup.running && cur.warmup.endAt) {
+        const rem = Math.max(0, Math.ceil((cur.warmup.endAt - t) / 1000));
+        const { phaseIdx } = getWarmupBreakdown(rem);
+        if (rem <= 0) {
+          playAlertBeep(660);
+          confetti({ particleCount: 80, spread: 60 });
+          nextWarmup = { running: false, endAt: null, pausedRemaining: 0 };
+        } else if (phaseIdx > lastWarmupPhaseRef.current) {
+          playAlertBeep(660);
+        }
+        lastWarmupPhaseRef.current = phaseIdx;
+      }
+
+      if (cur.cardio.running && cur.cardio.endAt && cur.cardio.endAt <= t) {
+        playAlertBeep(660);
+        confetti({ particleCount: 100, spread: 70 });
+        nextCardio = { running: false, endAt: null, pausedRemaining: 0 };
+      }
+
+      if (nextRest || nextWarmup || nextCardio) {
+        setTimers((prev) => ({
+          rest: nextRest || prev.rest,
+          warmup: nextWarmup || prev.warmup,
+          cardio: nextCardio || prev.cardio,
+        }));
+      }
+    };
+
+    const handleVisibility = () => {
+      syncClock();
+      if (document.visibilityState === 'visible') {
+        requestWakeLock();
+      }
+    };
+
+    const interval = setInterval(syncClock, 500);
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', syncClock);
+    window.addEventListener('pageshow', syncClock);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', syncClock);
+      window.removeEventListener('pageshow', syncClock);
+      try {
+        wakeLock?.release?.();
+      } catch {
+        // ignore
+      }
+    };
+  }, [hasRunningTimer]);
 
   // אתחול והאזנה לסנכרון ענן בזמן אמת מ-Firebase (ללא לולאת כתיבה)
   useEffect(() => {
@@ -178,34 +361,152 @@ export function AppProvider({ children }) {
     }
   }, [data]);
 
-  // שעון עצר למנוחה
-  useEffect(() => {
-    if (!timerActive) return undefined;
-    const interval = setInterval(() => {
-      setTimerRemaining((prev) => {
-        if (prev <= 1) {
-          setTimerActive(false);
-          try {
-            if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-            const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-            const osc = audioCtx.createOscillator();
-            osc.type = 'sine';
-            osc.frequency.setValueAtTime(880, audioCtx.currentTime);
-            osc.connect(audioCtx.destination);
-            osc.start();
-            osc.stop(audioCtx.currentTime + 0.35);
-          } catch {
-            // ignore audio error
-          }
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [timerActive]);
-
   const currentProfile = data.profiles[userId] || INITIAL_PROFILES.avraham;
+
+  // ---------- חישובי שעונים נוכחיים ----------
+
+  const timerRemaining = timers.rest.endAt
+    ? Math.max(0, Math.ceil((timers.rest.endAt - now) / 1000))
+    : null;
+  const timerTotal = timers.rest.total;
+  const timerActive = Boolean(timers.rest.endAt && timerRemaining > 0);
+
+  const warmupTotalRemaining =
+    timers.warmup.running && timers.warmup.endAt
+      ? Math.max(0, Math.ceil((timers.warmup.endAt - now) / 1000))
+      : timers.warmup.pausedRemaining;
+  const warmupRunning = Boolean(timers.warmup.running && warmupTotalRemaining > 0);
+  const { phaseIdx: warmupPhaseIdx, phaseSecs: warmupPhaseSecs } = getWarmupBreakdown(warmupTotalRemaining);
+
+  const cardioSecs =
+    timers.cardio.running && timers.cardio.endAt
+      ? Math.max(0, Math.ceil((timers.cardio.endAt - now) / 1000))
+      : timers.cardio.pausedRemaining;
+  const cardioRunning = Boolean(timers.cardio.running && cardioSecs > 0);
+
+  // ---------- פעולות שעונים ----------
+
+  const startRestTimer = (seconds = 90) => {
+    unlockAudio();
+    const t = Date.now();
+    setNow(t);
+    setTimers((prev) => ({
+      ...prev,
+      rest: { endAt: t + seconds * 1000, total: seconds },
+    }));
+  };
+
+  const extendRestTimer = (addSeconds = 30) => {
+    unlockAudio();
+    const t = Date.now();
+    setNow(t);
+    setTimers((prev) => {
+      const rem = prev.rest.endAt ? Math.max(0, prev.rest.endAt - t) : 0;
+      return {
+        ...prev,
+        rest: {
+          endAt: t + rem + addSeconds * 1000,
+          total: (prev.rest.total || 0) + addSeconds,
+        },
+      };
+    });
+  };
+
+  const stopRestTimer = () => {
+    setTimers((prev) => ({ ...prev, rest: { endAt: null, total: null } }));
+  };
+
+  const toggleWarmup = () => {
+    unlockAudio();
+    const t = Date.now();
+    setNow(t);
+    setTimers((prev) => {
+      if (prev.warmup.running && prev.warmup.endAt) {
+        const rem = Math.max(0, Math.ceil((prev.warmup.endAt - t) / 1000));
+        return {
+          ...prev,
+          warmup: { running: false, endAt: null, pausedRemaining: rem },
+        };
+      }
+      const rem = prev.warmup.pausedRemaining > 0 ? prev.warmup.pausedRemaining : TOTAL_WARMUP_SEC;
+      lastWarmupPhaseRef.current = getWarmupBreakdown(rem).phaseIdx;
+      return {
+        ...prev,
+        warmup: { running: true, endAt: t + rem * 1000, pausedRemaining: rem },
+      };
+    });
+  };
+
+  const selectWarmupPhase = (idx) => {
+    const rem = getWarmupPhaseStartRemaining(idx);
+    lastWarmupPhaseRef.current = idx;
+    setTimers((prev) => ({
+      ...prev,
+      warmup: { running: false, endAt: null, pausedRemaining: rem },
+    }));
+  };
+
+  const nextWarmupPhase = () => {
+    const t = Date.now();
+    setNow(t);
+    setTimers((prev) => {
+      const currentRem =
+        prev.warmup.running && prev.warmup.endAt
+          ? Math.max(0, Math.ceil((prev.warmup.endAt - t) / 1000))
+          : prev.warmup.pausedRemaining;
+      const { phaseIdx } = getWarmupBreakdown(currentRem);
+      if (phaseIdx < WARMUP_PLAN.phases.length - 1) {
+        const nextIdx = phaseIdx + 1;
+        const rem = getWarmupPhaseStartRemaining(nextIdx);
+        lastWarmupPhaseRef.current = nextIdx;
+        return {
+          ...prev,
+          warmup: prev.warmup.running
+            ? { running: true, endAt: t + rem * 1000, pausedRemaining: rem }
+            : { running: false, endAt: null, pausedRemaining: rem },
+        };
+      }
+      return {
+        ...prev,
+        warmup: { running: false, endAt: null, pausedRemaining: 0 },
+      };
+    });
+  };
+
+  const resetWarmup = () => {
+    lastWarmupPhaseRef.current = 0;
+    setTimers((prev) => ({
+      ...prev,
+      warmup: { running: false, endAt: null, pausedRemaining: TOTAL_WARMUP_SEC },
+    }));
+  };
+
+  const toggleCardio = () => {
+    unlockAudio();
+    const t = Date.now();
+    setNow(t);
+    setTimers((prev) => {
+      if (prev.cardio.running && prev.cardio.endAt) {
+        const rem = Math.max(0, Math.ceil((prev.cardio.endAt - t) / 1000));
+        return {
+          ...prev,
+          cardio: { running: false, endAt: null, pausedRemaining: rem },
+        };
+      }
+      const rem = prev.cardio.pausedRemaining > 0 ? prev.cardio.pausedRemaining : TOTAL_CARDIO_SEC;
+      return {
+        ...prev,
+        cardio: { running: true, endAt: t + rem * 1000, pausedRemaining: rem },
+      };
+    });
+  };
+
+  const resetCardio = () => {
+    setTimers((prev) => ({
+      ...prev,
+      cardio: { running: false, endAt: null, pausedRemaining: TOTAL_CARDIO_SEC },
+    }));
+  };
 
   // ---------- עזרי אימון ----------
 
@@ -224,7 +525,6 @@ export function AppProvider({ children }) {
   const lastFinished = finishedWorkouts[0] || null;
   const todayFinished = finishedWorkouts.find((w) => w.date === today) || null;
 
-  // האימון הבא בתור לפי סבב A ➔ B ➔ C
   const nextDayId = (() => {
     if (todayFinished) return todayFinished.dayId;
     if (!lastFinished) return WORKOUT_DAYS[0].id;
@@ -242,7 +542,6 @@ export function AppProvider({ children }) {
   const getWorkoutLog = (dayId) => data.workoutLogs[logKey(dayId)] || EMPTY_LOG;
   const currentWorkoutLog = getWorkoutLog(selectedDayId);
 
-  // הביצוע האחרון של תרגיל (מאימון קודם) - כדי לזכור משקלים
   const getPreviousPerformance = (exerciseId, dayId) => {
     const suffix = `_${userId}_${dayId}`;
     const keys = Object.keys(data.workoutLogs)
@@ -301,17 +600,6 @@ export function AppProvider({ children }) {
     setData((prev) => ({ ...prev, apiKey: key.trim() }));
   };
 
-  const startRestTimer = (seconds = 90) => {
-    setTimerTotal(seconds);
-    setTimerRemaining(seconds);
-    setTimerActive(true);
-  };
-
-  const stopRestTimer = () => {
-    setTimerActive(false);
-    setTimerRemaining(null);
-  };
-
   const toggleSet = (dayId, exerciseId, setIndex, weight, reps, restSec = 90) => {
     const current = getWorkoutLog(dayId);
     const isCompleted = (current.completedSets[exerciseId] || []).includes(setIndex);
@@ -333,7 +621,6 @@ export function AppProvider({ children }) {
     if (!isCompleted) startRestTimer(restSec);
   };
 
-  // עדכון משקל לסט - ומעדכן גם את הסטים הבאים שעוד לא נגעו בהם
   const updateSetWeight = (dayId, exerciseId, setIndex, weight, totalSets = 1) => {
     updateTodayLog(dayId, (log) => {
       const weights = { ...log.weights, [`${exerciseId}_${setIndex}`]: weight };
@@ -459,7 +746,21 @@ export function AppProvider({ children }) {
         timerTotal,
         timerActive,
         startRestTimer,
+        extendRestTimer,
         stopRestTimer,
+
+        warmupPhaseIdx,
+        warmupPhaseSecs,
+        warmupRunning,
+        toggleWarmup,
+        selectWarmupPhase,
+        nextWarmupPhase,
+        resetWarmup,
+
+        cardioSecs,
+        cardioRunning,
+        toggleCardio,
+        resetCardio,
 
         switchUser,
         updateProfile,
