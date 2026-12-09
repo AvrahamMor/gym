@@ -2,6 +2,8 @@ import React from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Header } from './components/Header';
 import { Navigation } from './components/Navigation';
+import { RestTimerBar } from './components/RestTimerBar';
+import { TodayTab } from './components/TodayTab';
 import { WorkoutTab } from './components/WorkoutTab';
 import { WarmupTab } from './components/WarmupTab';
 import { NutritionTab } from './components/NutritionTab';
@@ -13,7 +15,8 @@ function MainContent() {
   const { currentTab } = useApp();
 
   return (
-    <main className="flex-1 pb-[calc(env(safe-area-inset-bottom,16px)+72px)] md:pb-12">
+    <main className={`flex-1 w-full max-w-xl mx-auto ${currentTab === 'coach' ? '' : 'pb-nav'}`}>
+      {currentTab === 'today' && <TodayTab />}
       {currentTab === 'workout' && <WorkoutTab />}
       {currentTab === 'warmup' && <WarmupTab />}
       {currentTab === 'nutrition' && <NutritionTab />}
@@ -27,10 +30,11 @@ function MainContent() {
 export default function App() {
   return (
     <AppProvider>
-      <div className="min-h-screen bg-[#090d16] text-slate-100 flex flex-col selection:bg-emerald-500 selection:text-white">
+      <div className="min-h-screen flex flex-col">
         <Header />
-        <Navigation />
         <MainContent />
+        <RestTimerBar />
+        <Navigation />
       </div>
     </AppProvider>
   );

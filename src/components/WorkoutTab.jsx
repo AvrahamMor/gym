@@ -1,21 +1,19 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { WORKOUT_DAYS } from '../data/initialData';
-import { 
-  Check, 
-  Dumbbell, 
-  Info, 
-  Trophy, 
-  Flame, 
-  Plus, 
-  Minus, 
-  Timer, 
-  ChevronDown, 
-  ChevronUp, 
-  Sparkles,
-  ArrowRight,
-  TrendingUp,
-  Activity
+import { shortDate } from '../utils/date';
+import {
+  Check,
+  Info,
+  Trophy,
+  Flame,
+  Plus,
+  Minus,
+  Timer,
+  ChevronDown,
+  ChevronUp,
+  History,
+  MessageCircle,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -24,8 +22,8 @@ export function WorkoutTab() {
     activeDayId,
     setActiveDayId,
     currentProfile,
-    currentUserId,
     currentWorkoutLog,
+    getPreviousPerformance,
     toggleSet,
     updateSetWeight,
     updateSetReps,
@@ -34,343 +32,368 @@ export function WorkoutTab() {
     setCurrentTab,
   } = useApp();
 
-  const isBabzi = currentUserId === 'babzi';
   const activeDay = WORKOUT_DAYS.find((d) => d.id === activeDayId) || WORKOUT_DAYS[0];
 
-  const [expandedTip, setExpandedTip] = useState(null);
+  // פתיחה אוטומטית של התרגיל הראשון שעדיין לא הושלם (מתאפס אוטומטית במעבר יום/משתמש)
+  const [openExerciseId, setOpenExerciseId] = useState('auto');
+  const [openTipId, setOpenTipId] = useState(null);
   const [showFinishedModal, setShowFinishedModal] = useState(false);
 
-  // חישוב התקדמות האימון הנוכחי
+  const firstIncompleteId =
+    activeDay.exercises.find((ex) => (currentWorkoutLog.completedSets?.[ex.id]?.length || 0) < ex.sets)?.id ||
+    activeDay.exercises[0]?.id ||
+    null;
+  const isValidInDay = activeDay.exercises.some((ex) => ex.id === openExerciseId);
+  const effectiveOpenId = openExerciseId === null ? null : isValidInDay ? openExerciseId : firstIncompleteId;
+
   const totalSets = activeDay.exercises.reduce((sum, ex) => sum + ex.sets, 0);
-  const completedSetsCount = activeDay.exercises.reduce((sum, ex) => {
-    const done = currentWorkoutLog.completedSets?.[ex.id] || [];
-    return sum + done.length;
-  }, 0);
-  const progressPercent = Math.round((completedSetsCount / totalSets) * 100);
+  const completedSetsCount = activeDay.exercises.reduce(
+    (sum, ex) => sum + (currentWorkoutLog.completedSets?.[ex.id]?.length || 0),
+    0
+  );
+  const progressPct = totalSets ? Math.round((completedSetsCount / totalSets) * 100) : 0;
+
+  const handleSelectDay = (day) => {
+    setActiveDayId(day.id);
+    setOpenExerciseId('auto');
+    setOpenTipId(null);
+  };
 
   const handleFinish = () => {
     finishWorkout(activeDay.id);
     setShowFinishedModal(true);
-    confetti({
-      particleCount: 140,
-      spread: 80,
-      origin: { y: 0.6 },
-    });
+    confetti({ particleCount: 120, spread: 75, origin: { y: 0.6 } });
   };
 
   return (
-    <div className="space-y-4 pb-24 max-w-3xl mx-auto px-3.5 pt-2">
-      {/* 1. Day Selector (Apple Segmented Control Style) */}
-      <div className="grid grid-cols-3 gap-2 p-1.5 bg-slate-950/80 border border-white/[0.08] rounded-3xl shadow-inner backdrop-blur-xl">
+    <div className="px-4 pt-4 space-y-4 animate-fadeIn">
+      {/* בורר יום אימון A / B / C */}
+      <div className="grid grid-cols-3 gap-2 bg-surface border border-line p-1.5 rounded-2xl">
         {WORKOUT_DAYS.map((day) => {
-          const isSelected = activeDayId === day.id;
+          const selected = activeDay.id === day.id;
           return (
             <button
               key={day.id}
-              onClick={() => setActiveDayId(day.id)}
-              className={`relative py-3 px-2 rounded-2xl transition-all duration-300 flex flex-col items-center justify-center active:scale-95 ${
-                isSelected
-                  ? isBabzi
-                    ? 'bg-gradient-to-b from-rose-500/25 to-rose-600/30 border border-rose-500/60 shadow-lg shadow-rose-500/20'
-                    : 'bg-gradient-to-b from-emerald-500/25 to-emerald-600/30 border border-emerald-500/60 shadow-lg shadow-emerald-500/20'
-                  : 'hover:bg-slate-900/60 border border-transparent text-slate-400'
+              onClick={() => handleSelectDay(day)}
+              className={`py-2.5 px-2 rounded-xl transition-colors flex flex-col items-center justify-center ${
+                selected ? 'bg-accent text-on-accent font-bold' : 'text-muted'
               }`}
             >
-              <div className="flex items-center gap-1.5 mb-0.5">
-                <span
-                  className={`w-5 h-5 rounded-lg text-[11px] font-black flex items-center justify-center ${
-                    isSelected
-                      ? isBabzi
-                        ? 'bg-rose-500 text-white'
-                        : 'bg-emerald-400 text-slate-950'
-                      : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {day.code}
-                </span>
-                <span className={`text-xs font-black ${isSelected ? 'text-white' : 'text-slate-300'}`}>
-                  {day.shortName}
-                </span>
-              </div>
-              <span className="text-[10px] text-slate-400 font-medium">{day.exercises.length} תרגילים</span>
+              <span className="text-base font-bold leading-tight">יום {day.code}</span>
+              <span className={`text-xs mt-0.5 line-clamp-1 ${selected ? 'opacity-90' : ''}`}>
+                {day.shortName}
+              </span>
             </button>
           );
         })}
       </div>
 
-      {/* 2. Warmup & Workout Progress Overview Card */}
-      <div className={`pro-card rounded-[28px] p-4 sm:p-5 transition-all ${
-        isBabzi ? 'hover:pro-card-glow-rose' : 'hover:pro-card-glow-emerald'
-      }`}>
-        <div className="flex items-center justify-between gap-3 mb-3">
+      {/* כותרת והתקדמות האימון */}
+      <div className="card p-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-black uppercase tracking-wider text-slate-400">אימון מפוצל</span>
-              <span className="text-[10px] bg-slate-800 px-2 py-0.5 rounded-full text-slate-300 font-bold">
-                {activeDay.code}
-              </span>
-            </div>
-            <h2 className="text-lg sm:text-xl font-black text-white tracking-tight mt-0.5">{activeDay.name}</h2>
-            <p className="text-xs text-slate-400">{activeDay.focus}</p>
+            <h2 className="text-xl font-bold">{activeDay.name}</h2>
+            <p className="text-sm text-muted mt-0.5">{activeDay.focus}</p>
           </div>
-
-          {/* Radial / Stat Counter */}
-          <div className="text-left bg-slate-950/60 border border-white/[0.06] px-3.5 py-2 rounded-2xl shrink-0">
-            <span className="text-[10px] text-slate-400 block font-medium">סטים שהושלמו</span>
-            <div className="text-sm font-black text-white font-mono flex items-baseline gap-1">
-              <span>{completedSetsCount}</span>
-              <span className="text-slate-500 text-xs">/ {totalSets}</span>
-              <span className={`mr-1 text-xs ${isBabzi ? 'text-rose-400' : 'text-emerald-400'}`}>
-                {progressPercent}%
-              </span>
+          <div className="text-left shrink-0">
+            <div className="text-xl font-bold tabular-nums">
+              {completedSetsCount}/{totalSets}
             </div>
+            <div className="text-xs text-muted">{progressPct}% הושלם</div>
           </div>
         </div>
 
-        {/* Progress bar */}
-        <div className="w-full bg-slate-950/80 h-3 rounded-full overflow-hidden p-0.5 border border-white/[0.05]">
+        <div className="h-2.5 bg-surface-2 rounded-full overflow-hidden">
           <div
-            className={`h-full rounded-full transition-all duration-700 ease-out ${
-              isBabzi
-                ? 'bg-gradient-to-r from-rose-500 via-pink-500 to-rose-400 shadow-lg shadow-rose-500/50'
-                : 'bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-300 shadow-lg shadow-emerald-500/50'
-            }`}
-            style={{ width: `${progressPercent}%` }}
+            className="h-full bg-accent rounded-full transition-all duration-500"
+            style={{ width: `${progressPct}%` }}
           />
         </div>
 
-        {/* Quick Warmup Link Banner */}
-        <div className="mt-4 pt-3.5 border-t border-white/[0.06] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0 border border-amber-500/30">
-              <Flame className="w-4 h-4 fill-amber-400/20" />
-            </div>
-            <div>
-              <div className="text-xs font-bold text-amber-300">10 דק׳ חימום יומי של המאמן</div>
-              <div className="text-[10px] text-slate-400">5 דק׳ הליכה (6) • 2 דק׳ ריצה (9) • 3 דק׳ הליכה (5)</div>
-            </div>
-          </div>
+        <div className="flex items-center justify-between pt-1">
+          {currentWorkoutLog.finished ? (
+            <span className="text-sm font-semibold text-accent flex items-center gap-1.5">
+              <Trophy className="w-4 h-4" />
+              האימון סומן כהושלם להיום!
+            </span>
+          ) : (
+            <span className="text-sm text-muted">מנוחה מומלצת: 60–90 שניות</span>
+          )}
 
           <button
             onClick={() => setCurrentTab('warmup')}
-            className="text-xs font-extrabold bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 py-1.5 rounded-xl shrink-0 transition-colors shadow-md shadow-amber-500/20 active:scale-95 flex items-center gap-1"
+            className="flex items-center gap-1.5 text-sm font-semibold text-amber-400 px-3 py-1.5 rounded-xl bg-surface-2"
           >
-            <span>טיימר</span>
-            <ArrowRight className="w-3.5 h-3.5 rotate-180" />
+            <Flame className="w-4 h-4" />
+            חימום / אירובי
           </button>
         </div>
       </div>
 
-      {/* 3. Exercises List */}
-      <div className="space-y-3.5">
+      {/* רשימת תרגילים (אקורדיון נקי) */}
+      <div className="space-y-3">
         {activeDay.exercises.map((exercise, exIndex) => {
           const completedSets = currentWorkoutLog.completedSets?.[exercise.id] || [];
           const isAllDone = completedSets.length === exercise.sets;
-          const isTipOpen = expandedTip === exercise.id;
+          const isOpen = effectiveOpenId === exercise.id;
+          const isTipOpen = openTipId === exercise.id;
+          const prevPerf = getPreviousPerformance(exercise.id, activeDay.id);
+
+          // משקל ברירת מחדל מהפעם הקודמת (אם קיים)
+          const lastSetSummary = prevPerf?.sets?.[prevPerf.sets.length - 1];
 
           return (
             <div
               key={exercise.id}
-              className={`pro-card rounded-[26px] transition-all duration-300 ${
-                isAllDone
-                  ? 'border-emerald-500/30 opacity-95 bg-slate-900/60'
-                  : 'hover:border-white/[0.14]'
+              className={`card overflow-hidden transition-colors ${
+                isAllDone ? 'border-accent/40' : ''
               }`}
             >
-              {/* Exercise Header */}
-              <div className="p-4 border-b border-white/[0.06]">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <span
-                      className={`w-7 h-7 rounded-xl text-xs font-black flex items-center justify-center shrink-0 border ${
-                        isAllDone
-                          ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                          : 'bg-slate-800/80 text-slate-300 border-white/[0.06]'
-                      }`}
-                    >
-                      {exIndex + 1}
-                    </span>
-                    <div>
-                      <h3 className="text-sm font-black text-white flex items-center gap-2">
-                        {exercise.name}
-                        {isAllDone && (
-                          <span className="text-[9px] bg-emerald-500/20 text-emerald-400 px-1.5 py-0.2 rounded-md font-bold">
-                            הושלם ✓
+              {/* כותרת התרגיל */}
+              <button
+                onClick={() => setOpenExerciseId(isOpen ? null : exercise.id)}
+                className="w-full p-4 flex items-center justify-between gap-3 text-right"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className={`w-9 h-9 rounded-xl text-base font-bold flex items-center justify-center shrink-0 ${
+                      isAllDone
+                        ? 'bg-accent text-on-accent'
+                        : 'bg-surface-2 text-slate-200'
+                    }`}
+                  >
+                    {isAllDone ? <Check className="w-5 h-5" strokeWidth={3} /> : exIndex + 1}
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold leading-snug truncate">{exercise.name}</h3>
+                    <div className="text-sm text-muted mt-0.5 flex flex-wrap items-center gap-x-2">
+                      <span>
+                        {exercise.sets} × {exercise.reps}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {completedSets.length}/{exercise.sets} סטים
+                      </span>
+                      {lastSetSummary?.weight !== undefined && (
+                        <>
+                          <span>·</span>
+                          <span className="text-accent font-medium">
+                            פעם קודמת: {lastSetSummary.weight} ק״ג
                           </span>
-                        )}
-                      </h3>
-                      <div className="flex items-center gap-2 mt-1">
-                        <span className="text-[10px] text-slate-300 bg-slate-800/90 px-2.5 py-0.5 rounded-full border border-white/[0.06] font-medium">
-                          {exercise.muscle}
-                        </span>
-                        <span className="text-[11px] font-bold text-slate-400">
-                          {exercise.sets} סטים × {exercise.reps} חזרות
-                        </span>
-                      </div>
+                        </>
+                      )}
                     </div>
                   </div>
-
-                  {/* Rest Timer Button */}
-                  <button
-                    onClick={() => startRestTimer(exercise.restSec || 90)}
-                    className="flex items-center gap-1.5 text-[11px] font-bold bg-slate-800/90 hover:bg-slate-700/90 text-slate-200 border border-white/[0.08] px-2.5 py-1.5 rounded-xl transition-all active:scale-95 shrink-0"
-                    title="הפעל טיימר מנוחה"
-                  >
-                    <Timer className="w-3.5 h-3.5 text-slate-400" />
-                    <span>{exercise.restSec || 90}ש׳ מנוחה</span>
-                  </button>
                 </div>
 
-                {/* Trainer Technique Accordion */}
-                {exercise.tip && (
-                  <div className="mt-3">
-                    <button
-                      onClick={() => setExpandedTip(isTipOpen ? null : exercise.id)}
-                      className="text-[11px] font-semibold text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition-colors"
-                    >
-                      <Info className="w-3.5 h-3.5 text-blue-400" />
-                      <span>דגשי מאמן לביצוע נכון</span>
-                      {isTipOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                    </button>
-                    {isTipOpen && (
-                      <div className="mt-2 text-xs text-slate-200 bg-blue-950/30 border border-blue-500/25 p-3 rounded-2xl leading-relaxed animate-fadeIn">
-                        💡 <span className="font-bold text-blue-300">הנחיית המאמן:</span> {exercise.tip}
-                      </div>
-                    )}
-                  </div>
+                {isOpen ? (
+                  <ChevronUp className="w-5 h-5 text-muted shrink-0" />
+                ) : (
+                  <ChevronDown className="w-5 h-5 text-muted shrink-0" />
                 )}
-              </div>
+              </button>
 
-              {/* Sets Table */}
-              <div className="p-3 space-y-2">
-                {Array.from({ length: exercise.sets }).map((_, setIdx) => {
-                  const setNum = setIdx + 1;
-                  const isDone = completedSets.includes(setIdx);
-                  const weightKey = `${exercise.id}_${setIdx}`;
-                  const repsKey = `${exercise.id}_${setIdx}`;
-                  const currentWeight = currentWorkoutLog.weights?.[weightKey] ?? exercise.defaultWeight;
-                  const currentReps = currentWorkoutLog.reps?.[repsKey] ?? exercise.reps;
-
-                  return (
-                    <div
-                      key={setIdx}
-                      className={`flex items-center justify-between gap-2 p-2.5 rounded-2xl transition-all duration-200 ${
-                        isDone
-                          ? isBabzi
-                            ? 'bg-rose-500/15 border border-rose-500/40'
-                            : 'bg-emerald-500/15 border border-emerald-500/40'
-                          : 'bg-slate-950/60 hover:bg-slate-950/90 border border-white/[0.04]'
-                      }`}
+              {/* גוף התרגיל (סטים) */}
+              {isOpen && (
+                <div className="px-4 pb-4 pt-1 border-t border-line space-y-3">
+                  {/* שורת מידע: ביצוע קודם + טיפ + טיימר מנוחה */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                    <button
+                      onClick={() => setOpenTipId(isTipOpen ? null : exercise.id)}
+                      className="flex items-center gap-1.5 text-sm text-muted hover:text-white"
                     >
-                      {/* Set Number */}
-                      <span className="text-xs font-extrabold text-slate-300 w-12 text-center font-mono">
-                        סט {setNum}
+                      <Info className="w-4 h-4 text-accent" />
+                      <span>דגשי ביצוע</span>
+                    </button>
+
+                    <button
+                      onClick={() => startRestTimer(exercise.restSec || 90)}
+                      className="flex items-center gap-1.5 text-sm font-medium bg-surface-2 px-3 py-1.5 rounded-xl"
+                    >
+                      <Timer className="w-4 h-4 text-accent" />
+                      <span>מנוחה {exercise.restSec || 90} ש׳</span>
+                    </button>
+                  </div>
+
+                  {prevPerf && (
+                    <div className="flex items-center gap-2 text-sm text-muted bg-surface-2/60 px-3 py-2 rounded-xl">
+                      <History className="w-4 h-4 text-accent shrink-0" />
+                      <span>
+                        אימון קודם ({shortDate(prevPerf.date)}):{' '}
+                        <b className="text-slate-200">
+                          {prevPerf.sets.map((s) => `${s.weight ?? '-'}×${s.reps ?? exercise.reps}`).join(' · ')}
+                        </b>
                       </span>
-
-                      {/* Weight Selector */}
-                      <div className="flex items-center gap-1 bg-slate-900/90 px-2 py-1.5 rounded-xl border border-white/[0.08]">
-                        <span className="text-[10px] text-slate-400 font-medium">ק״ג:</span>
-                        <button
-                          onClick={() =>
-                            updateSetWeight(exercise.id, setIdx, Math.max(0, (Number(currentWeight) || 0) - 2.5))
-                          }
-                          className="w-6 h-6 rounded-lg bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center text-xs active:scale-90"
-                        >
-                          <Minus className="w-3 h-3" />
-                        </button>
-                        <input
-                          type="number"
-                          step="0.5"
-                          value={currentWeight}
-                          onChange={(e) => updateSetWeight(exercise.id, setIdx, parseFloat(e.target.value) || 0)}
-                          className="w-12 text-center bg-transparent text-sm font-black text-white focus:outline-none font-mono"
-                        />
-                        <button
-                          onClick={() =>
-                            updateSetWeight(exercise.id, setIdx, (Number(currentWeight) || 0) + 2.5)
-                          }
-                          className="w-6 h-6 rounded-lg bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center text-xs active:scale-90"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
-                      </div>
-
-                      {/* Reps Selector */}
-                      <div className="flex items-center gap-1 bg-slate-900/90 px-2.5 py-1.5 rounded-xl border border-white/[0.08]">
-                        <span className="text-[10px] text-slate-400 font-medium">חז׳:</span>
-                        <input
-                          type="text"
-                          value={currentReps}
-                          onChange={(e) => updateSetReps(exercise.id, setIdx, e.target.value)}
-                          className="w-10 text-center bg-transparent text-sm font-black text-white focus:outline-none font-mono"
-                        />
-                      </div>
-
-                      {/* Complete Checkbox */}
-                      <button
-                        onClick={() => toggleSet(exercise.id, setIdx, exercise.defaultWeight, exercise.reps)}
-                        className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-all duration-300 active:scale-90 shadow-md ${
-                          isDone
-                            ? isBabzi
-                              ? 'bg-rose-500 text-white shadow-rose-500/40 scale-105'
-                              : 'bg-emerald-400 text-slate-950 shadow-emerald-500/40 scale-105'
-                            : 'bg-slate-800/80 hover:bg-slate-700 text-slate-400 border border-white/[0.06]'
-                        }`}
-                        title={isDone ? 'סומן כהושלם (לחץ לביטול)' : 'סמן כהושלם'}
-                      >
-                        <Check className={`w-5 h-5 ${isDone ? 'stroke-[3.5]' : 'opacity-40 stroke-[2]'}`} />
-                      </button>
                     </div>
-                  );
-                })}
-              </div>
+                  )}
+
+                  {isTipOpen && exercise.tip && (
+                    <div className="text-[15px] leading-relaxed text-slate-200 bg-surface-2 p-3.5 rounded-xl">
+                      {exercise.tip}
+                    </div>
+                  )}
+
+                  {/* סטים */}
+                  <div className="space-y-2">
+                    {Array.from({ length: exercise.sets }).map((_, setIdx) => {
+                      const isDone = completedSets.includes(setIdx);
+                      const weightKey = `${exercise.id}_${setIdx}`;
+                      const repsKey = `${exercise.id}_${setIdx}`;
+
+                      const prevSetWeight =
+                        prevPerf?.sets?.[setIdx]?.weight ?? lastSetSummary?.weight ?? exercise.defaultWeight;
+                      const prevSetReps = prevPerf?.sets?.[setIdx]?.reps ?? exercise.reps;
+
+                      const currentWeight = currentWorkoutLog.weights?.[weightKey] ?? prevSetWeight;
+                      const currentReps = currentWorkoutLog.reps?.[repsKey] ?? prevSetReps;
+
+                      return (
+                        <div
+                          key={setIdx}
+                          className={`flex items-center justify-between gap-2 p-2.5 rounded-2xl border transition-colors ${
+                            isDone
+                              ? 'bg-accent/10 border-accent/40'
+                              : 'bg-surface-2/50 border-transparent'
+                          }`}
+                        >
+                          <span className="text-sm font-bold text-muted w-11 text-center shrink-0">
+                            סט {setIdx + 1}
+                          </span>
+
+                          {/* משקל */}
+                          <div className="flex items-center gap-1 bg-surface px-2 py-1.5 rounded-xl border border-line">
+                            <button
+                              onClick={() =>
+                                updateSetWeight(
+                                  activeDay.id,
+                                  exercise.id,
+                                  setIdx,
+                                  Math.max(0, (Number(currentWeight) || 0) - 2.5),
+                                  exercise.sets
+                                )
+                              }
+                              className="w-8 h-8 rounded-lg bg-surface-2 flex items-center justify-center active:scale-90"
+                              aria-label="הפחת משקל"
+                            >
+                              <Minus className="w-4 h-4" />
+                            </button>
+                            <div className="flex items-baseline gap-0.5 px-1">
+                              <input
+                                type="number"
+                                step="0.5"
+                                value={currentWeight}
+                                onChange={(e) =>
+                                  updateSetWeight(
+                                    activeDay.id,
+                                    exercise.id,
+                                    setIdx,
+                                    parseFloat(e.target.value) || 0,
+                                    exercise.sets
+                                  )
+                                }
+                                className="w-11 text-center bg-transparent text-base font-bold tabular-nums focus:outline-none"
+                              />
+                              <span className="text-xs text-muted">ק״ג</span>
+                            </div>
+                            <button
+                              onClick={() =>
+                                updateSetWeight(
+                                  activeDay.id,
+                                  exercise.id,
+                                  setIdx,
+                                  (Number(currentWeight) || 0) + 2.5,
+                                  exercise.sets
+                                )
+                              }
+                              className="w-8 h-8 rounded-lg bg-surface-2 flex items-center justify-center active:scale-90"
+                              aria-label="הוסף משקל"
+                            >
+                              <Plus className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          {/* חזרות */}
+                          <div className="flex items-center gap-1 bg-surface px-2.5 py-1.5 rounded-xl border border-line">
+                            <input
+                              type="text"
+                              value={currentReps}
+                              onChange={(e) =>
+                                updateSetReps(activeDay.id, exercise.id, setIdx, e.target.value)
+                              }
+                              className="w-10 text-center bg-transparent text-base font-bold tabular-nums focus:outline-none"
+                            />
+                            <span className="text-xs text-muted">חז׳</span>
+                          </div>
+
+                          {/* סימון בוצע */}
+                          <button
+                            onClick={() =>
+                              toggleSet(
+                                activeDay.id,
+                                exercise.id,
+                                setIdx,
+                                currentWeight,
+                                currentReps,
+                                exercise.restSec || 90
+                              )
+                            }
+                            className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition-transform active:scale-90 ${
+                              isDone ? 'bg-accent text-on-accent' : 'bg-surface border border-line text-muted'
+                            }`}
+                            aria-label={isDone ? 'סומן כהושלם' : 'סמן כהושלם'}
+                          >
+                            <Check className="w-6 h-6" strokeWidth={isDone ? 3 : 2} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           );
         })}
       </div>
 
-      {/* 4. Finish Workout Action Button */}
-      <div className="pt-3">
-        <button
-          onClick={handleFinish}
-          className={`w-full py-4 rounded-3xl font-black text-sm transition-all duration-300 shadow-2xl flex items-center justify-center gap-2.5 active:scale-95 ${
-            isBabzi
-              ? 'bg-gradient-to-r from-rose-500 via-pink-600 to-rose-500 text-white shadow-rose-500/30 hover:brightness-110'
-              : 'bg-gradient-to-r from-emerald-400 via-teal-400 to-emerald-400 text-slate-950 shadow-emerald-500/30 hover:brightness-110'
-          }`}
-        >
-          <Trophy className="w-5 h-5 stroke-[2.5]" />
-          <span>סיום אימון {activeDay.name}</span>
-        </button>
-      </div>
+      {/* כפתור סיום אימון */}
+      <button
+        onClick={handleFinish}
+        className="w-full py-4 rounded-2xl bg-accent text-on-accent text-lg font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
+      >
+        <Trophy className="w-5 h-5" />
+        <span>סיום אימון {activeDay.shortName}</span>
+      </button>
 
-      {/* Finished Celebration Modal */}
+      {/* חלונית חגיגה */}
       {showFinishedModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="pro-card rounded-[32px] max-w-sm w-full p-6 text-center space-y-4 shadow-2xl border-white/[0.12] animate-fadeIn">
-            <div className="w-16 h-16 rounded-3xl bg-emerald-500/20 text-emerald-400 mx-auto flex items-center justify-center text-3xl border border-emerald-500/40 shadow-lg shadow-emerald-500/20">
-              🏆
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="card max-w-sm w-full p-6 text-center space-y-4 animate-fadeIn">
+            <div className="w-16 h-16 rounded-2xl bg-accent/15 text-accent mx-auto flex items-center justify-center">
+              <Trophy className="w-9 h-9" />
             </div>
-            <h3 className="text-xl font-black text-white">אלופים! אימון מעולה!</h3>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              {currentProfile.nickname}, סיימת את אימון {activeDay.shortName}! עמדת בסטים ובחזרות. עכשיו לא לשכוח לשתות מים, להשלים חלבון ולשמור על התאוששות.
+            <h3 className="text-2xl font-bold">כל הכבוד, {currentProfile.nickname}!</h3>
+            <p className="text-[15px] text-muted leading-relaxed">
+              סיימת את אימון {activeDay.shortName}. שתו מים והקפידו על ארוחה עשירה בחלבון להתאוששות.
             </p>
-            <div className="pt-2 space-y-2">
+            <div className="space-y-2 pt-2">
               <button
                 onClick={() => {
                   setShowFinishedModal(false);
                   setCurrentTab('coach');
                 }}
-                className="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold flex items-center justify-center gap-2 border border-white/[0.08]"
+                className="w-full py-3.5 rounded-2xl bg-surface-2 text-[15px] font-semibold flex items-center justify-center gap-2"
               >
-                <Sparkles className="w-4 h-4 text-emerald-400" />
-                <span>שאל את מאמן ה-AI מה לאכול עכשיו</span>
+                <MessageCircle className="w-5 h-5 text-accent" />
+                שאל את המאמן מה לאכול עכשיו
               </button>
               <button
-                onClick={() => setShowFinishedModal(false)}
-                className="w-full py-3 rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-black shadow-lg shadow-emerald-500/20"
+                onClick={() => {
+                  setShowFinishedModal(false);
+                  setCurrentTab('today');
+                }}
+                className="w-full py-3.5 rounded-2xl bg-accent text-on-accent text-base font-bold"
               >
-                סגור וחזור לאפליקציה
+                חזור למסך היום
               </button>
             </div>
           </div>

@@ -1,79 +1,79 @@
 @import "tailwindcss";
 
+:root {
+  --bg: #0b0f17;
+  --card: #141a24;
+  --card-2: #1c2431;
+  --line: rgba(255, 255, 255, 0.08);
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+
+  /* צבע אישי (מתעדכן אוטומטית לפי המשתמש הפעיל) */
+  --accent: #10b981;
+  --on-accent: #04130d;
+
+  --header-h: calc(64px + env(safe-area-inset-top));
+  --nav-h: calc(68px + env(safe-area-inset-bottom));
+}
+
+@theme inline {
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-surface: var(--card);
+  --color-surface-2: var(--card-2);
+  --color-line: var(--line);
+  --color-muted: var(--muted);
+}
+
 @layer base {
   * {
     box-sizing: border-box;
     -webkit-tap-highlight-color: transparent;
-    touch-action: manipulation;
   }
 
-  html, body {
-    height: 100%;
+  html {
+    font-size: 16px;
+  }
+
+  html,
+  body {
     margin: 0;
     padding: 0;
-    background-color: #07090e;
-    color: #f1f5f9;
-    font-family: 'Rubik', 'Heebo', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+    min-height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Rubik', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
     overscroll-behavior-y: none;
-    letter-spacing: -0.01em;
+  }
+
+  button {
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+    cursor: pointer;
   }
 
   /* מניעת זום אוטומטי בספארי באייפון */
-  @media screen and (max-width: 768px) {
-    input, select, textarea {
-      font-size: 16px !important;
-    }
+  input,
+  select,
+  textarea {
+    font-size: 16px;
   }
 }
 
-/* Background Atmosphere */
-body::before {
-  content: '';
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 380px;
-  background: radial-gradient(circle at 50% -20%, rgba(16, 185, 129, 0.12), transparent 70%);
-  pointer-events: none;
-  z-index: 0;
-}
-
-body.theme-babzi::before {
-  background: radial-gradient(circle at 50% -20%, rgba(244, 63, 94, 0.15), transparent 70%);
-}
-
-/* Premium Pro Glass Cards */
+/* כרטיס בסיסי */
+.card,
 .pro-card {
-  background: linear-gradient(145deg, rgba(22, 27, 39, 0.75) 0%, rgba(11, 15, 25, 0.85) 100%);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.6), inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 20px;
 }
 
-.pro-card-glow-emerald {
-  border-color: rgba(16, 185, 129, 0.4);
-  box-shadow: 0 12px 35px -8px rgba(16, 185, 129, 0.25), inset 0 1px 0 0 rgba(255, 255, 255, 0.1);
+.pb-nav {
+  padding-bottom: calc(var(--nav-h) + 20px);
 }
 
-.pro-card-glow-rose {
-  border-color: rgba(244, 63, 94, 0.4);
-  box-shadow: 0 12px 35px -8px rgba(244, 63, 94, 0.25), inset 0 1px 0 0 rgba(255, 255, 255, 0.1);
-}
-
-/* Floating Navigation Bar */
-.pro-nav {
-  background: rgba(10, 14, 23, 0.88);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border-top: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: 0 -10px 30px -5px rgba(0, 0, 0, 0.7);
-}
-
-/* Hidden scrollbars */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -82,21 +82,26 @@ body.theme-babzi::before {
   scrollbar-width: none;
 }
 
-/* Custom scrollbars */
-::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+/* הסתרת חיצי מספר בשדות */
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: #1e293b;
-  border-radius: 9999px;
+input[type='number'] {
+  -moz-appearance: textfield;
 }
 
-/* Apple-style touch */
-button {
-  -webkit-user-select: none;
-  user-select: none;
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-fadeIn {
+  animation: fade-in 0.25s ease-out;
 }

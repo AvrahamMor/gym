@@ -77,7 +77,9 @@ export function saveFirebaseConfig(config) {
 export function removeFirebaseConfig() {
   try {
     localStorage.removeItem(FIREBASE_STORAGE_CONFIG_KEY);
-  } catch (e) {}
+  } catch {
+    // ignore storage error
+  }
 }
 
 let dbInstance = null;

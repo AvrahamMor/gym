@@ -7,11 +7,19 @@ import {
   isFirebaseActive,
   saveFirebaseConfig,
 } from '../services/firebase';
+import { dateKey, startOfWeekKey, timeLabel } from '../utils/date';
 
 const AppContext = createContext();
 
 const STORAGE_KEY = 'fitcouple_data_v1';
 const DEFAULT_API_KEY = import.meta.env.VITE_GEMINI_API_KEY || '';
+
+const ACCENTS = {
+  avraham: { accent: '#10b981', onAccent: '#04130d' },
+  babzi: { accent: '#f43f5e', onAccent: '#ffffff' },
+};
+
+const EMPTY_LOG = { completedSets: {}, weights: {}, reps: {}, finished: false };
 
 function extractSyncPayload(source, fallback = {}) {
   return {
@@ -24,6 +32,23 @@ function extractSyncPayload(source, fallback = {}) {
   };
 }
 
+function createInitialData() {
+  const today = dateKey();
+  return {
+    profiles: INITIAL_PROFILES,
+    currentUserId: 'avraham',
+    apiKey: DEFAULT_API_KEY,
+    workoutLogs: {},
+    nutritionLogs: [],
+    weightLogs: [
+      { id: 'w1', userId: 'avraham', date: today, weight: INITIAL_PROFILES.avraham.currentWeight },
+      { id: 'w2', userId: 'babzi', date: today, weight: INITIAL_PROFILES.babzi.currentWeight },
+    ],
+    cardioLogs: [],
+    chatMessages: { avraham: [], babzi: [] },
+  };
+}
+
 export function AppProvider({ children }) {
   // טעינת נתונים שמורים מ-localStorage
   const [data, setData] = useState(() => {
@@ -31,59 +56,25 @@ export function AppProvider({ children }) {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (!parsed.apiKey) {
-          parsed.apiKey = DEFAULT_API_KEY;
-        }
+        if (!parsed.apiKey) parsed.apiKey = DEFAULT_API_KEY;
         return parsed;
       }
     } catch (e) {
       console.error('Failed to load storage:', e);
     }
-    return {
-      profiles: INITIAL_PROFILES,
-      currentUserId: 'avraham',
-      apiKey: DEFAULT_API_KEY,
-      workoutLogs: {},
-      nutritionLogs: [],
-      weightLogs: [
-        { id: 'w1', userId: 'avraham', date: '2026-10-20', weight: 57.8 },
-        { id: 'w2', userId: 'avraham', date: '2026-11-03', weight: 57.0 },
-        { id: 'w3', userId: 'babzi', date: '2026-10-20', weight: 86.2 },
-        { id: 'w4', userId: 'babzi', date: '2026-11-03', weight: 85.0 },
-      ],
-      cardioLogs: [
-        { id: 'c1', userId: 'avraham', date: '2026-11-01', durationMin: 25 },
-        { id: 'c2', userId: 'babzi', date: '2026-11-02', durationMin: 25 },
-      ],
-      chatMessages: {
-        avraham: [
-          {
-            id: 'm1',
-            role: 'model',
-            text: 'אהלן אברהם! המאמן שלך כאן. היום ממשיכים בתוכנית חיטוב וירידה במשקל. איך אתה מרגיש? מוכן לקרוע את האימון?',
-            timestamp: new Date().toISOString(),
-          },
-        ],
-        babzi: [
-          {
-            id: 'm2',
-            role: 'model',
-            text: 'היי באבזי אלופה! ❤️ המאמן האישי שלך כאן כדי ללוות אותך צעד אחר צעד לחיטוב. איך האנרגיות היום?',
-            timestamp: new Date().toISOString(),
-          },
-        ],
-      },
-    };
+    return createInitialData();
   });
 
-  const [currentTab, setCurrentTab] = useState('workout'); // workout, warmup, nutrition, coach, progress, settings
-  const [activeDayId, setActiveDayId] = useState('day-a');
+  const [currentTab, setCurrentTabState] = useState('today');
+  const [prevTab, setPrevTab] = useState('today');
+  const [activeDayId, setActiveDayId] = useState(null);
 
   // טיימר מנוחה גלובלי
   const [timerRemaining, setTimerRemaining] = useState(null);
   const [timerTotal, setTimerTotal] = useState(null);
   const [timerActive, setTimerActive] = useState(false);
-  const [isCloudActive, setIsCloudActive] = useState(() => isFirebaseActive());
+
+  const [isCloudActive] = useState(() => isFirebaseActive());
   const [lastSyncTime, setLastSyncTime] = useState(null);
   const [cloudError, setCloudError] = useState(null);
 
@@ -91,12 +82,18 @@ export function AppProvider({ children }) {
   const lastCloudJsonRef = useRef(null);
   const latestDataRef = useRef(data);
 
-  // התאמת צבע רקע לפי המשתמש הפעיל
-  useEffect(() => {
-    document.body.classList.toggle('theme-babzi', data.currentUserId === 'babzi');
-  }, [data.currentUserId]);
+  const userId = data.currentUserId;
+  const today = dateKey();
 
-  // אתחול והאזנה לסנכרון ענן בזמן אמת מ-Firebase (ללא לולאת כתיבה אינסופית)
+  // צבע אישי לפי המשתמש הפעיל
+  useEffect(() => {
+    const a = ACCENTS[userId] || ACCENTS.avraham;
+    const root = document.documentElement;
+    root.style.setProperty('--accent', a.accent);
+    root.style.setProperty('--on-accent', a.onAccent);
+  }, [userId]);
+
+  // אתחול והאזנה לסנכרון ענן בזמן אמת מ-Firebase (ללא לולאת כתיבה)
   useEffect(() => {
     if (!isFirebaseActive()) return;
 
@@ -115,9 +112,8 @@ export function AppProvider({ children }) {
         cloudReadyRef.current = true;
         setCloudError(null);
         setData((prev) => ({ ...prev, ...cloudPayload }));
-        setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        setLastSyncTime(timeLabel());
       } else {
-        // מסד ענן חדש - דוחף את הנתונים המקומיים פעם אחת בלבד
         const initialPayload = extractSyncPayload(latestDataRef.current);
         lastCloudJsonRef.current = JSON.stringify(initialPayload);
         cloudReadyRef.current = true;
@@ -127,7 +123,7 @@ export function AppProvider({ children }) {
           setCloudError(writeRes.error);
         } else {
           setCloudError(null);
-          setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+          setLastSyncTime(timeLabel());
         }
       }
 
@@ -142,7 +138,7 @@ export function AppProvider({ children }) {
           }
           cloudReadyRef.current = true;
           setCloudError(null);
-          setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+          setLastSyncTime(timeLabel());
         },
         (errCode) => {
           if (isMounted) setCloudError(errCode);
@@ -157,7 +153,7 @@ export function AppProvider({ children }) {
     };
   }, []);
 
-  // שמירה ל-localStorage וסנכרון ל-Firebase רק כאשר חל שינוי מקומי אמיתי
+  // שמירה מקומית + סנכרון לענן רק כשיש שינוי אמיתי
   useEffect(() => {
     latestDataRef.current = data;
     try {
@@ -172,7 +168,7 @@ export function AppProvider({ children }) {
       syncStateToCloud(localPayload).then((res) => {
         if (res.ok) {
           setCloudError(null);
-          setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+          setLastSyncTime(timeLabel());
         } else if (res.error) {
           setCloudError(res.error);
         }
@@ -184,162 +180,125 @@ export function AppProvider({ children }) {
 
   // שעון עצר למנוחה
   useEffect(() => {
-    let interval = null;
-    if (timerActive && timerRemaining > 0) {
-      interval = setInterval(() => {
-        setTimerRemaining((prev) => {
-          if (prev <= 1) {
-            setTimerActive(false);
-            // צפצוף קל אם נתמך
-            try {
-              const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-              const osc = audioCtx.createOscillator();
-              osc.type = 'sine';
-              osc.frequency.setValueAtTime(800, audioCtx.currentTime);
-              osc.connect(audioCtx.destination);
-              osc.start();
-              osc.stop(audioCtx.currentTime + 0.3);
-            } catch (err) {
-              // ignore audio error
-            }
-            return 0;
+    if (!timerActive) return undefined;
+    const interval = setInterval(() => {
+      setTimerRemaining((prev) => {
+        if (prev <= 1) {
+          setTimerActive(false);
+          try {
+            if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+            const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = audioCtx.createOscillator();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+            osc.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.35);
+          } catch {
+            // ignore audio error
           }
-          return prev - 1;
-        });
-      }, 1000);
-    } else if (timerRemaining === 0) {
-      setTimerActive(false);
-    }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
     return () => clearInterval(interval);
-  }, [timerActive, timerRemaining]);
+  }, [timerActive]);
 
-  const currentProfile = data.profiles[data.currentUserId] || INITIAL_PROFILES.avraham;
+  const currentProfile = data.profiles[userId] || INITIAL_PROFILES.avraham;
 
-  const getTodayKey = (dayId = activeDayId) => {
-    const today = new Date().toISOString().split('T')[0];
-    return `${today}_${data.currentUserId}_${dayId}`;
+  // ---------- עזרי אימון ----------
+
+  const logKey = (dayId) => `${today}_${userId}_${dayId}`;
+
+  const finishedWorkouts = Object.entries(data.workoutLogs)
+    .filter(([k, log]) => k.includes(`_${userId}_day-`) && log.finished)
+    .map(([k, log]) => ({
+      key: k,
+      date: k.slice(0, 10),
+      dayId: k.split('_').slice(-1)[0],
+      finishedAt: log.finishedAt || k.slice(0, 10),
+    }))
+    .sort((a, b) => (a.finishedAt < b.finishedAt ? 1 : -1));
+
+  const lastFinished = finishedWorkouts[0] || null;
+  const todayFinished = finishedWorkouts.find((w) => w.date === today) || null;
+
+  // האימון הבא בתור לפי סבב A ➔ B ➔ C
+  const nextDayId = (() => {
+    if (todayFinished) return todayFinished.dayId;
+    if (!lastFinished) return WORKOUT_DAYS[0].id;
+    const idx = WORKOUT_DAYS.findIndex((d) => d.id === lastFinished.dayId);
+    return WORKOUT_DAYS[(idx + 1) % WORKOUT_DAYS.length].id;
+  })();
+
+  const selectedDayId = activeDayId || nextDayId;
+
+  const weekStart = startOfWeekKey();
+  const weekWorkoutsCount = finishedWorkouts.filter((w) => w.date >= weekStart).length;
+  const userCardioLogs = data.cardioLogs.filter((c) => c.userId === userId);
+  const weekCardioCount = userCardioLogs.filter((c) => c.date >= weekStart).length;
+
+  const getWorkoutLog = (dayId) => data.workoutLogs[logKey(dayId)] || EMPTY_LOG;
+  const currentWorkoutLog = getWorkoutLog(selectedDayId);
+
+  // הביצוע האחרון של תרגיל (מאימון קודם) - כדי לזכור משקלים
+  const getPreviousPerformance = (exerciseId, dayId) => {
+    const suffix = `_${userId}_${dayId}`;
+    const keys = Object.keys(data.workoutLogs)
+      .filter((k) => k.endsWith(suffix) && k.slice(0, 10) < today)
+      .sort()
+      .reverse();
+
+    for (const k of keys) {
+      const log = data.workoutLogs[k];
+      const done = log.completedSets?.[exerciseId] || [];
+      if (done.length) {
+        const sets = [...done]
+          .sort((a, b) => a - b)
+          .map((i) => ({
+            weight: log.weights?.[`${exerciseId}_${i}`],
+            reps: log.reps?.[`${exerciseId}_${i}`],
+          }));
+        return { date: k.slice(0, 10), sets };
+      }
+    }
+    return null;
   };
 
-  const currentWorkoutLog = data.workoutLogs[getTodayKey()] || {
-    completedSets: {},
-    weights: {},
-    reps: {},
-    finished: false,
+  const updateTodayLog = (dayId, updater) => {
+    const key = logKey(dayId);
+    setData((prev) => {
+      const current = prev.workoutLogs[key] || EMPTY_LOG;
+      return {
+        ...prev,
+        workoutLogs: { ...prev.workoutLogs, [key]: updater(current) },
+      };
+    });
   };
 
-  // פעולות
-  const switchUser = (userId) => {
-    setData((prev) => ({ ...prev, currentUserId: userId }));
+  // ---------- פעולות ----------
+
+  const setCurrentTab = (tab) => {
+    setPrevTab(currentTab);
+    setCurrentTabState(tab);
+    window.scrollTo({ top: 0 });
   };
 
-  const updateProfile = (userId, updatedFields) => {
+  const switchUser = (id) => {
+    setActiveDayId(null);
+    setData((prev) => ({ ...prev, currentUserId: id }));
+  };
+
+  const updateProfile = (id, updatedFields) => {
     setData((prev) => ({
       ...prev,
-      profiles: {
-        ...prev.profiles,
-        [userId]: { ...prev.profiles[userId], ...updatedFields },
-      },
+      profiles: { ...prev.profiles, [id]: { ...prev.profiles[id], ...updatedFields } },
     }));
   };
 
   const setApiKey = (key) => {
     setData((prev) => ({ ...prev, apiKey: key.trim() }));
-  };
-
-  const toggleSet = (exerciseId, setIndex, defaultWeight = 0, defaultReps = '10') => {
-    const key = getTodayKey();
-    const current = data.workoutLogs[key] || { completedSets: {}, weights: {}, reps: {}, finished: false };
-    const exSets = current.completedSets[exerciseId] || [];
-    const isCompleted = exSets.includes(setIndex);
-
-    const newSets = isCompleted
-      ? exSets.filter((i) => i !== setIndex)
-      : [...exSets, setIndex];
-
-    const weightKey = `${exerciseId}_${setIndex}`;
-    const newWeights = { ...current.weights };
-    if (!newWeights[weightKey]) {
-      newWeights[weightKey] = defaultWeight;
-    }
-
-    const repsKey = `${exerciseId}_${setIndex}`;
-    const newReps = { ...current.reps };
-    if (!newReps[repsKey]) {
-      newReps[repsKey] = defaultReps;
-    }
-
-    setData((prev) => ({
-      ...prev,
-      workoutLogs: {
-        ...prev.workoutLogs,
-        [key]: {
-          ...current,
-          completedSets: {
-            ...current.completedSets,
-            [exerciseId]: newSets,
-          },
-          weights: newWeights,
-          reps: newReps,
-        },
-      },
-    }));
-
-    // הפעלת טיימר מנוחה אם הסט סומן כהושלם
-    if (!isCompleted) {
-      startRestTimer(90);
-    }
-  };
-
-  const updateSetWeight = (exerciseId, setIndex, weight) => {
-    const key = getTodayKey();
-    const current = data.workoutLogs[key] || { completedSets: {}, weights: {}, reps: {}, finished: false };
-    setData((prev) => ({
-      ...prev,
-      workoutLogs: {
-        ...prev.workoutLogs,
-        [key]: {
-          ...current,
-          weights: {
-            ...current.weights,
-            [`${exerciseId}_${setIndex}`]: weight,
-          },
-        },
-      },
-    }));
-  };
-
-  const updateSetReps = (exerciseId, setIndex, reps) => {
-    const key = getTodayKey();
-    const current = data.workoutLogs[key] || { completedSets: {}, weights: {}, reps: {}, finished: false };
-    setData((prev) => ({
-      ...prev,
-      workoutLogs: {
-        ...prev.workoutLogs,
-        [key]: {
-          ...current,
-          reps: {
-            ...current.reps,
-            [`${exerciseId}_${setIndex}`]: reps,
-          },
-        },
-      },
-    }));
-  };
-
-  const finishWorkout = (dayId) => {
-    const key = getTodayKey(dayId);
-    const current = data.workoutLogs[key] || { completedSets: {}, weights: {}, reps: {}, finished: false };
-    setData((prev) => ({
-      ...prev,
-      workoutLogs: {
-        ...prev.workoutLogs,
-        [key]: {
-          ...current,
-          finished: true,
-          finishedAt: new Date().toISOString(),
-        },
-      },
-    }));
   };
 
   const startRestTimer = (seconds = 90) => {
@@ -353,124 +312,155 @@ export function AppProvider({ children }) {
     setTimerRemaining(null);
   };
 
-  const addMealLog = (meal) => {
-    const newLog = {
-      id: 'meal_' + Date.now(),
-      userId: data.currentUserId,
-      date: new Date().toISOString().split('T')[0],
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      ...meal,
-    };
-    setData((prev) => ({
-      ...prev,
-      nutritionLogs: [newLog, ...prev.nutritionLogs],
+  const toggleSet = (dayId, exerciseId, setIndex, weight, reps, restSec = 90) => {
+    const current = getWorkoutLog(dayId);
+    const isCompleted = (current.completedSets[exerciseId] || []).includes(setIndex);
+    const k = `${exerciseId}_${setIndex}`;
+
+    updateTodayLog(dayId, (log) => {
+      const exSets = log.completedSets[exerciseId] || [];
+      return {
+        ...log,
+        completedSets: {
+          ...log.completedSets,
+          [exerciseId]: isCompleted ? exSets.filter((i) => i !== setIndex) : [...exSets, setIndex],
+        },
+        weights: { ...log.weights, [k]: log.weights?.[k] ?? weight },
+        reps: { ...log.reps, [k]: log.reps?.[k] ?? reps },
+      };
+    });
+
+    if (!isCompleted) startRestTimer(restSec);
+  };
+
+  // עדכון משקל לסט - ומעדכן גם את הסטים הבאים שעוד לא נגעו בהם
+  const updateSetWeight = (dayId, exerciseId, setIndex, weight, totalSets = 1) => {
+    updateTodayLog(dayId, (log) => {
+      const weights = { ...log.weights, [`${exerciseId}_${setIndex}`]: weight };
+      const done = log.completedSets[exerciseId] || [];
+      for (let j = setIndex + 1; j < totalSets; j++) {
+        const k = `${exerciseId}_${j}`;
+        if (log.weights?.[k] === undefined && !done.includes(j)) weights[k] = weight;
+      }
+      return { ...log, weights };
+    });
+  };
+
+  const updateSetReps = (dayId, exerciseId, setIndex, reps) => {
+    updateTodayLog(dayId, (log) => ({
+      ...log,
+      reps: { ...log.reps, [`${exerciseId}_${setIndex}`]: reps },
     }));
   };
 
-  const deleteMealLog = (id) => {
-    setData((prev) => ({
-      ...prev,
-      nutritionLogs: prev.nutritionLogs.filter((m) => m.id !== id),
+  const finishWorkout = (dayId) => {
+    updateTodayLog(dayId, (log) => ({
+      ...log,
+      finished: true,
+      finishedAt: new Date().toISOString(),
     }));
+  };
+
+  const addMealLog = (meal) => {
+    const newLog = {
+      id: 'meal_' + Date.now(),
+      userId,
+      date: dateKey(),
+      time: timeLabel(),
+      ...meal,
+    };
+    setData((prev) => ({ ...prev, nutritionLogs: [newLog, ...prev.nutritionLogs] }));
+  };
+
+  const deleteMealLog = (id) => {
+    setData((prev) => ({ ...prev, nutritionLogs: prev.nutritionLogs.filter((m) => m.id !== id) }));
   };
 
   const addWeightLog = (weight) => {
     const parsedWeight = parseFloat(weight);
     if (!parsedWeight || isNaN(parsedWeight)) return;
-
-    const newLog = {
-      id: 'weight_' + Date.now(),
-      userId: data.currentUserId,
-      date: new Date().toISOString().split('T')[0],
-      weight: parsedWeight,
-    };
-
+    const newLog = { id: 'weight_' + Date.now(), userId, date: dateKey(), weight: parsedWeight };
     setData((prev) => ({
       ...prev,
       weightLogs: [newLog, ...prev.weightLogs],
       profiles: {
         ...prev.profiles,
-        [data.currentUserId]: {
-          ...prev.profiles[data.currentUserId],
-          currentWeight: parsedWeight,
-        },
+        [userId]: { ...prev.profiles[userId], currentWeight: parsedWeight },
       },
     }));
   };
 
   const addCardioLog = (durationMin = 25, notes = '') => {
-    const newLog = {
-      id: 'cardio_' + Date.now(),
-      userId: data.currentUserId,
-      date: new Date().toISOString().split('T')[0],
-      durationMin,
-      notes,
-    };
-    setData((prev) => ({
-      ...prev,
-      cardioLogs: [newLog, ...prev.cardioLogs],
-    }));
+    const newLog = { id: 'cardio_' + Date.now(), userId, date: dateKey(), durationMin, notes };
+    setData((prev) => ({ ...prev, cardioLogs: [newLog, ...prev.cardioLogs] }));
   };
 
   const addChatMessage = (role, text, tokens = null) => {
-    const user = data.currentUserId;
-    const msg = {
-      id: 'msg_' + Date.now(),
-      role,
-      text,
-      tokens,
-      timestamp: new Date().toISOString(),
-    };
+    const msg = { id: 'msg_' + Date.now(), role, text, tokens, timestamp: new Date().toISOString() };
     setData((prev) => ({
       ...prev,
       chatMessages: {
         ...prev.chatMessages,
-        [user]: [...(prev.chatMessages[user] || []), msg],
+        [userId]: [...(prev.chatMessages?.[userId] || []), msg],
       },
     }));
   };
 
   const clearChat = () => {
-    const user = data.currentUserId;
     setData((prev) => ({
       ...prev,
-      chatMessages: {
-        ...prev.chatMessages,
-        [user]: [],
-      },
+      chatMessages: { ...prev.chatMessages, [userId]: [] },
     }));
   };
 
   const updateCloudConfig = (config) => {
     saveFirebaseConfig(config);
-    setIsCloudActive(isFirebaseActive());
     window.location.reload();
   };
+
+  const nutritionLogs = data.nutritionLogs.filter((m) => m.userId === userId);
+  const todayMeals = nutritionLogs.filter((m) => m.date === today);
 
   return (
     <AppContext.Provider
       value={{
         profiles: data.profiles,
-        currentUserId: data.currentUserId,
+        currentUserId: userId,
         currentProfile,
         apiKey: data.apiKey,
         isCloudActive,
         lastSyncTime,
         cloudError,
         updateCloudConfig,
-        activeDayId,
-        setActiveDayId,
+
         currentTab,
+        prevTab,
         setCurrentTab,
+
+        activeDayId: selectedDayId,
+        setActiveDayId,
+        nextDayId,
+        todayFinished,
+        lastFinished,
+        weekWorkoutsCount,
+        weekCardioCount,
+        getWorkoutLog,
+        getPreviousPerformance,
         currentWorkoutLog,
         workoutLogs: data.workoutLogs,
-        nutritionLogs: data.nutritionLogs.filter((m) => m.userId === data.currentUserId),
-        weightLogs: data.weightLogs.filter((w) => w.userId === data.currentUserId),
-        cardioLogs: data.cardioLogs.filter((c) => c.userId === data.currentUserId),
-        chatMessages: data.chatMessages[data.currentUserId] || [],
+
+        nutritionLogs,
+        todayMeals,
+        weightLogs: data.weightLogs.filter((w) => w.userId === userId),
+        cardioLogs: userCardioLogs,
+        chatMessages: data.chatMessages?.[userId] || [],
+
         timerRemaining,
         timerTotal,
         timerActive,
+        startRestTimer,
+        stopRestTimer,
+
         switchUser,
         updateProfile,
         setApiKey,
@@ -478,8 +468,6 @@ export function AppProvider({ children }) {
         updateSetWeight,
         updateSetReps,
         finishWorkout,
-        startRestTimer,
-        stopRestTimer,
         addMealLog,
         deleteMealLog,
         addWeightLog,
@@ -493,11 +481,9 @@ export function AppProvider({ children }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useApp() {
   const context = useContext(AppContext);
-  if (!context) {
-    throw new Error('useApp must be used within an AppProvider');
-  }
+  if (!context) throw new Error('useApp must be used within an AppProvider');
   return context;
 }
-
