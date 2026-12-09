@@ -5,11 +5,33 @@ import { getFirestore, doc, setDoc, onSnapshot, getDoc } from 'firebase/firestor
 const FIREBASE_STORAGE_CONFIG_KEY = 'fitcouple_firebase_config_v1';
 const CLOUD_DOC_PATH = ['couples', 'avraham_and_babzi'];
 
+export const PERMANENT_FIRESTORE_RULES = `rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /couples/avraham_and_babzi {
+      allow get: if true;
+      allow create, update: if request.resource.data.keys().hasAll([
+        'profiles',
+        'workoutLogs',
+        'nutritionLogs',
+        'weightLogs',
+        'cardioLogs',
+        'chatMessages'
+      ]);
+      allow delete: if false;
+    }
+  }
+}`;
+
 /**
  * קבלת הגדרות Firebase מ-Env או מ-localStorage
  */
 export function getFirebaseConfig() {
-  // 1. קודם בדיקה אם נשמר בהגדרות המשתמש בדפדפן
   try {
     const saved = localStorage.getItem(FIREBASE_STORAGE_CONFIG_KEY);
     if (saved) {
@@ -22,7 +44,6 @@ export function getFirebaseConfig() {
     console.error('Error reading saved firebase config', e);
   }
 
-  // 2. בדיקה ממשתני סביבה (Vite / Vercel)
   const envConfig = {
     apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
     authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
@@ -90,33 +111,57 @@ export function isFirebaseActive() {
 }
 
 /**
- * שמירת מצב האפליקציה ב-Firestore בענן (מעדכן את שני האייפונים במקביל)
+ * ניקוי ערכי undefined לפני כתיבה ל-Firestore
  */
-export async function syncStateToCloud(appData) {
+function sanitizeForFirestore(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+/**
+ * משיכה ראשונית של המצב מהענן
+ */
+export async function fetchCloudState() {
   const db = getFirebaseDb();
-  if (!db) return false;
+  if (!db) return { exists: false, data: null, error: null };
 
   try {
     const docRef = doc(db, CLOUD_DOC_PATH[0], CLOUD_DOC_PATH[1]);
-    await setDoc(
-      docRef,
-      {
-        ...appData,
-        lastSyncedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
-    return true;
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      return { exists: true, data: snap.data(), error: null };
+    }
+    return { exists: false, data: null, error: null };
   } catch (err) {
-    console.warn('Cloud sync write error:', err);
-    return false;
+    console.warn('Cloud fetch error:', err);
+    return { exists: false, data: null, error: err.code || err.message || 'unknown' };
   }
 }
 
 /**
- * האזנה בזמן אמת לעדכונים מהענן (ברגע שאחד מבני הזוג מעדכן משהו - השני רואה מיד!)
+ * שמירת מצב האפליקציה ב-Firestore בענן (מעדכן את שני האייפונים במקביל)
  */
-export function listenToCloudSync(onDataReceived) {
+export async function syncStateToCloud(appData) {
+  const db = getFirebaseDb();
+  if (!db) return { ok: false, error: null };
+
+  try {
+    const docRef = doc(db, CLOUD_DOC_PATH[0], CLOUD_DOC_PATH[1]);
+    const cleanData = sanitizeForFirestore({
+      ...appData,
+      lastSyncedAt: new Date().toISOString(),
+    });
+    await setDoc(docRef, cleanData, { merge: true });
+    return { ok: true, error: null };
+  } catch (err) {
+    console.warn('Cloud sync write error:', err);
+    return { ok: false, error: err.code || err.message || 'unknown' };
+  }
+}
+
+/**
+ * האזנה בזמן אמת לעדכונים מהענן
+ */
+export function listenToCloudSync(onDataReceived, onError) {
   const db = getFirebaseDb();
   if (!db) return () => {};
 
@@ -126,12 +171,12 @@ export function listenToCloudSync(onDataReceived) {
       docRef,
       (snapshot) => {
         if (snapshot.exists()) {
-          const data = snapshot.data();
-          onDataReceived(data);
+          onDataReceived(snapshot.data());
         }
       },
       (error) => {
         console.warn('Cloud sync listen error:', error);
+        if (onError) onError(error.code || error.message || 'unknown');
       }
     );
     return unsubscribe;

@@ -1,17 +1,28 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { INITIAL_PROFILES, WORKOUT_DAYS } from '../data/initialData';
-import { 
-  syncStateToCloud, 
-  listenToCloudSync, 
-  isFirebaseActive, 
+import {
+  fetchCloudState,
+  syncStateToCloud,
+  listenToCloudSync,
+  isFirebaseActive,
   saveFirebaseConfig,
-  getFirebaseConfig 
 } from '../services/firebase';
 
 const AppContext = createContext();
 
 const STORAGE_KEY = 'fitcouple_data_v1';
 const DEFAULT_API_KEY = import.meta.env.VITE_GEMINI_API_KEY || '';
+
+function extractSyncPayload(source, fallback = {}) {
+  return {
+    profiles: source?.profiles ?? fallback.profiles,
+    workoutLogs: source?.workoutLogs ?? fallback.workoutLogs,
+    nutritionLogs: source?.nutritionLogs ?? fallback.nutritionLogs,
+    weightLogs: source?.weightLogs ?? fallback.weightLogs,
+    cardioLogs: source?.cardioLogs ?? fallback.cardioLogs,
+    chatMessages: source?.chatMessages ?? fallback.chatMessages,
+  };
+}
 
 export function AppProvider({ children }) {
   // טעינת נתונים שמורים מ-localStorage
@@ -74,46 +85,98 @@ export function AppProvider({ children }) {
   const [timerActive, setTimerActive] = useState(false);
   const [isCloudActive, setIsCloudActive] = useState(() => isFirebaseActive());
   const [lastSyncTime, setLastSyncTime] = useState(null);
+  const [cloudError, setCloudError] = useState(null);
 
-  // האזנה לסנכרון ענן בזמן אמת מ-Firebase
+  const cloudReadyRef = useRef(false);
+  const lastCloudJsonRef = useRef(null);
+  const latestDataRef = useRef(data);
+
+  // התאמת צבע רקע לפי המשתמש הפעיל
   useEffect(() => {
-    const unsubscribe = listenToCloudSync((cloudData) => {
-      if (cloudData) {
-        setData((prev) => ({
-          ...prev,
-          profiles: cloudData.profiles || prev.profiles,
-          workoutLogs: cloudData.workoutLogs || prev.workoutLogs,
-          nutritionLogs: cloudData.nutritionLogs || prev.nutritionLogs,
-          weightLogs: cloudData.weightLogs || prev.weightLogs,
-          cardioLogs: cloudData.cardioLogs || prev.cardioLogs,
-          chatMessages: cloudData.chatMessages || prev.chatMessages,
-        }));
-        setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-      }
-    });
+    document.body.classList.toggle('theme-babzi', data.currentUserId === 'babzi');
+  }, [data.currentUserId]);
 
-    setIsCloudActive(isFirebaseActive());
-    return () => unsubscribe();
+  // אתחול והאזנה לסנכרון ענן בזמן אמת מ-Firebase (ללא לולאת כתיבה אינסופית)
+  useEffect(() => {
+    if (!isFirebaseActive()) return;
+
+    let isMounted = true;
+    let unsubscribe = () => {};
+
+    async function initCloudSync() {
+      const res = await fetchCloudState();
+      if (!isMounted) return;
+
+      if (res.error) {
+        setCloudError(res.error);
+      } else if (res.exists && res.data) {
+        const cloudPayload = extractSyncPayload(res.data, latestDataRef.current);
+        lastCloudJsonRef.current = JSON.stringify(cloudPayload);
+        cloudReadyRef.current = true;
+        setCloudError(null);
+        setData((prev) => ({ ...prev, ...cloudPayload }));
+        setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      } else {
+        // מסד ענן חדש - דוחף את הנתונים המקומיים פעם אחת בלבד
+        const initialPayload = extractSyncPayload(latestDataRef.current);
+        lastCloudJsonRef.current = JSON.stringify(initialPayload);
+        cloudReadyRef.current = true;
+        const writeRes = await syncStateToCloud(initialPayload);
+        if (!isMounted) return;
+        if (!writeRes.ok && writeRes.error) {
+          setCloudError(writeRes.error);
+        } else {
+          setCloudError(null);
+          setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        }
+      }
+
+      unsubscribe = listenToCloudSync(
+        (cloudData) => {
+          if (!isMounted) return;
+          const payload = extractSyncPayload(cloudData, latestDataRef.current);
+          const json = JSON.stringify(payload);
+          if (json !== lastCloudJsonRef.current) {
+            lastCloudJsonRef.current = json;
+            setData((prev) => ({ ...prev, ...payload }));
+          }
+          cloudReadyRef.current = true;
+          setCloudError(null);
+          setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        },
+        (errCode) => {
+          if (isMounted) setCloudError(errCode);
+        }
+      );
+    }
+
+    initCloudSync();
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
   }, []);
 
-  // שמירה ל-localStorage וסנכרון מיידי ל-Firebase
+  // שמירה ל-localStorage וסנכרון ל-Firebase רק כאשר חל שינוי מקומי אמיתי
   useEffect(() => {
+    latestDataRef.current = data;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-      if (isFirebaseActive()) {
-        syncStateToCloud({
-          profiles: data.profiles,
-          workoutLogs: data.workoutLogs,
-          nutritionLogs: data.nutritionLogs,
-          weightLogs: data.weightLogs,
-          cardioLogs: data.cardioLogs,
-          chatMessages: data.chatMessages,
-        }).then((ok) => {
-          if (ok) {
-            setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-          }
-        });
-      }
+      if (!isFirebaseActive() || !cloudReadyRef.current) return;
+
+      const localPayload = extractSyncPayload(data);
+      const localJson = JSON.stringify(localPayload);
+      if (localJson === lastCloudJsonRef.current) return;
+
+      lastCloudJsonRef.current = localJson;
+      syncStateToCloud(localPayload).then((res) => {
+        if (res.ok) {
+          setCloudError(null);
+          setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        } else if (res.error) {
+          setCloudError(res.error);
+        }
+      });
     } catch (e) {
       console.error('Failed to save/sync storage:', e);
     }
@@ -393,6 +456,7 @@ export function AppProvider({ children }) {
         apiKey: data.apiKey,
         isCloudActive,
         lastSyncTime,
+        cloudError,
         updateCloudConfig,
         activeDayId,
         setActiveDayId,
