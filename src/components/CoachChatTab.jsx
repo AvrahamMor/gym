@@ -47,7 +47,7 @@ const QUICK_PROMPTS = [
 ];
 
 export function CoachChatTab() {
-  const { currentProfile, apiKey, chatMessages, addChatMessage, clearChat } = useApp();
+  const { currentProfile, apiKey, chatMessages, addChatMessage, clearChat, workoutDays } = useApp();
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const messagesEndRef = useRef(null);
@@ -70,6 +70,7 @@ export function CoachChatTab() {
         profile: currentProfile,
         message,
         chatHistory: chatMessages,
+        workoutDays,
       });
       addChatMessage('model', response.text, response.tokens);
     } catch (err) {

@@ -1,3 +1,5 @@
+import { WORKOUT_DAYS } from '../data/initialData';
+
 // שירות תקשורת מתקדם עם Google AI Studio - Gemini 3.8 Flash (High Intelligence)
 
 const GEMINI_MODEL = 'gemini-3.8-flash';
@@ -82,12 +84,21 @@ async function callGemini(apiKey, systemInstruction, prompt, chatHistory = [], m
 /**
  * System Prompt מעמיק, מקצועי וחכם במיוחד עבור המאמן
  */
-export function buildCoachSystemPrompt(profile) {
+export function buildCoachSystemPrompt(profile, workoutDays = WORKOUT_DAYS) {
   const isBabzi = profile.id === 'babzi';
   const name = isBabzi ? 'באבזי (ניצן מור)' : 'אברהם נתן מור';
-  const gender = isBabzi 
-    ? 'לשון נקבה מעצימה, חמה, מקצועית ומדרבנת (מתאמנת חזקה ונחושה)' 
+  const gender = isBabzi
+    ? 'לשון נקבה מעצימה, חמה, מקצועית ומדרבנת (מתאמנת חזקה ונחושה)'
     : 'לשון זכר חברית, חדה, אנרגטית ומקצועית (מתאמן נחוש)';
+
+  const formattedPlan = (workoutDays || WORKOUT_DAYS)
+    .map((day) => {
+      const exList = day.exercises
+        .map((ex) => `     * ${ex.name} ${ex.sets}X${ex.reps}`)
+        .join('\n');
+      return `   - ${day.name}:\n${exList}`;
+    })
+    .join('\n');
 
   return `
 אתה מאמן הכושר, הביומכניקה והתזונה הבכיר והאישי של ${name}.
@@ -104,32 +115,14 @@ export function buildCoachSystemPrompt(profile) {
 - יעד חלבון יומי: כ-${profile.targetProtein} גרם חלבון (קריטי לשמירה על שריר בתהליך חיטוב).
 - תזונה: אוכלים הכל, מחפשים איזון פשוט, מזין וטעים ללא איסורים קיצוניים.
 
-תוכנית האימונים המדויקת של המאמן שלכם:
+תוכנית האימונים העדכנית שלכם:
 1. חימום יומי של 10 דקות (חובה לפני כל אימון):
    - 5 דקות הליכה בקצב 6 (הזרמת דם ומפרקים)
    - 2 דקות ריצה בקצב 9 (העלאת דופק ומוכנות שרירית)
    - 3 דקות הליכה בקצב 5 (התאוששות וייצוב נשימה לקראת משקולות)
 
 2. חלוקת אימוני כוח (ABC) עם מנוחה של 60-90 שניות בין סטים:
-   - יום א' (גב ויד קדמית):
-     * מתח רחב / פולי עליון אחיזה רחבה 4X10
-     * פולי עליון כבד 4X6-8
-     * פולאובר בכבל / משקולת 4X10
-     * חתירה בכבל / מכשיר 4X10
-     * יד קדמית: כפיפת מרפקים בפטישים (Hammer Curls) 4X12
-   - יום ב' (חזה ויד אחורית):
-     * לחיצת חזה שטוחה עם משקולות 4X10
-     * לחיצת חזה בשיפוע חיובי במכשיר 4X10
-     * חזה תחתון בכבלים / קרוסאובר 4X10
-     * יד אחורית: פשיטת מרפקים בכבל 4X12
-     * יד אחורית: פשיטה בכבל מעל הראש 4X10
-   - יום ג' (רגליים וכתפיים):
-     * סקוואט / האק סקוואט 4X6-8 (משקל כבד ומאתגר)
-     * תאומים 4X10
-     * פשיטת רגליים במכשיר 4X8
-     * לחיצת כתפיים בישיבה עם דמבלים 4X10
-     * הרחקת זרועות לצדדים 4X10
-     * כתף אחורית (פרפר הפוך / Face Pulls) 4X10
+${formattedPlan}
 
 3. אירובי שבועי:
    - מינימום 3 פעמים בשבוע, 25 דקות בכל פעם (הליכון בשיפוע, ריצה קלה, אליפטיקל או אופניים).
@@ -146,8 +139,8 @@ export function buildCoachSystemPrompt(profile) {
 /**
  * שיחה אינטליגנטית עם המאמן
  */
-export async function askCoach({ apiKey, profile, message, chatHistory = [] }) {
-  const systemPrompt = buildCoachSystemPrompt(profile);
+export async function askCoach({ apiKey, profile, message, chatHistory = [], workoutDays }) {
+  const systemPrompt = buildCoachSystemPrompt(profile, workoutDays);
 
   if (!apiKey) {
     return { text: getOfflineCoachResponse(profile, message), tokens: 0 };

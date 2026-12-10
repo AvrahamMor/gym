@@ -111,6 +111,7 @@ function playAlertBeep(freq = 880) {
 function extractSyncPayload(source, fallback = {}) {
   return {
     profiles: source?.profiles ?? fallback.profiles,
+    workoutDays: source?.workoutDays ?? fallback.workoutDays ?? WORKOUT_DAYS,
     workoutLogs: source?.workoutLogs ?? fallback.workoutLogs,
     nutritionLogs: source?.nutritionLogs ?? fallback.nutritionLogs,
     weightLogs: source?.weightLogs ?? fallback.weightLogs,
@@ -125,6 +126,7 @@ function createInitialData() {
     profiles: INITIAL_PROFILES,
     currentUserId: 'avraham',
     apiKey: DEFAULT_API_KEY,
+    workoutDays: WORKOUT_DAYS,
     workoutLogs: {},
     nutritionLogs: [],
     weightLogs: [
@@ -165,6 +167,7 @@ export function AppProvider({ children }) {
   const [isCloudActive] = useState(() => isFirebaseActive());
   const [lastSyncTime, setLastSyncTime] = useState(null);
   const [cloudError, setCloudError] = useState(null);
+  const [latestPR, setLatestPR] = useState(null);
 
   const cloudReadyRef = useRef(false);
   const lastCloudJsonRef = useRef(null);
@@ -510,6 +513,15 @@ export function AppProvider({ children }) {
 
   // ---------- עזרי אימון ----------
 
+  const workoutDays = data.workoutDays || WORKOUT_DAYS;
+
+  // הסתרה אוטומטית של הודעת שיא חדש אחרי 7 שניות
+  useEffect(() => {
+    if (!latestPR) return undefined;
+    const id = setTimeout(() => setLatestPR(null), 7000);
+    return () => clearTimeout(id);
+  }, [latestPR]);
+
   const logKey = (dayId) => `${today}_${userId}_${dayId}`;
 
   const finishedWorkouts = Object.entries(data.workoutLogs)
@@ -527,9 +539,9 @@ export function AppProvider({ children }) {
 
   const nextDayId = (() => {
     if (todayFinished) return todayFinished.dayId;
-    if (!lastFinished) return WORKOUT_DAYS[0].id;
-    const idx = WORKOUT_DAYS.findIndex((d) => d.id === lastFinished.dayId);
-    return WORKOUT_DAYS[(idx + 1) % WORKOUT_DAYS.length].id;
+    if (!lastFinished) return workoutDays[0].id;
+    const idx = workoutDays.findIndex((d) => d.id === lastFinished.dayId);
+    return workoutDays[(idx + 1) % workoutDays.length].id;
   })();
 
   const selectedDayId = activeDayId || nextDayId;
@@ -538,6 +550,40 @@ export function AppProvider({ children }) {
   const weekWorkoutsCount = finishedWorkouts.filter((w) => w.date >= weekStart).length;
   const userCardioLogs = data.cardioLogs.filter((c) => c.userId === userId);
   const weekCardioCount = userCardioLogs.filter((c) => c.date >= weekStart).length;
+
+  const getUserWeeklyStats = (targetUserId) => {
+    const workouts = Object.entries(data.workoutLogs).filter(([k, log]) => {
+      if (!log?.finished) return false;
+      const parts = k.split('_');
+      return parts[1] === targetUserId && parts[0] >= weekStart;
+    }).length;
+    const cardio = data.cardioLogs.filter(
+      (c) => c.userId === targetUserId && c.date >= weekStart
+    ).length;
+    return { workouts, cardio };
+  };
+
+  const getUserPRs = (targetUserId = userId) => {
+    const prs = {};
+    Object.entries(data.workoutLogs).forEach(([k, log]) => {
+      const parts = k.split('_');
+      if (parts[1] !== targetUserId) return;
+      const logDate = parts[0];
+      const completed = log.completedSets || {};
+      Object.entries(completed).forEach(([exId, setIndices]) => {
+        (setIndices || []).forEach((idx) => {
+          const w = Number(log.weights?.[`${exId}_${idx}`]);
+          const r = log.reps?.[`${exId}_${idx}`];
+          if (!w || isNaN(w) || w <= 0) return;
+          const cur = prs[exId];
+          if (!cur || w > cur.weight || (w === cur.weight && logDate > cur.date)) {
+            prs[exId] = { weight: w, reps: r, date: logDate };
+          }
+        });
+      });
+    });
+    return prs;
+  };
 
   const getWorkoutLog = (dayId) => data.workoutLogs[logKey(dayId)] || EMPTY_LOG;
   const currentWorkoutLog = getWorkoutLog(selectedDayId);
@@ -604,6 +650,24 @@ export function AppProvider({ children }) {
     const current = getWorkoutLog(dayId);
     const isCompleted = (current.completedSets[exerciseId] || []).includes(setIndex);
     const k = `${exerciseId}_${setIndex}`;
+    const numericWeight = Number(weight) || 0;
+
+    if (!isCompleted && numericWeight > 0) {
+      const prs = getUserPRs(userId);
+      const prevBest = prs[exerciseId]?.weight ?? null;
+      if (prevBest !== null && prevBest > 0 && numericWeight > prevBest) {
+        const dayObj = workoutDays.find((d) => d.id === dayId);
+        const exName = dayObj?.exercises.find((e) => e.id === exerciseId)?.name || 'תרגיל';
+        setLatestPR({
+          id: Date.now(),
+          exerciseId,
+          exerciseName: exName,
+          weight: numericWeight,
+          prevWeight: prevBest,
+        });
+        confetti({ particleCount: 70, spread: 60, origin: { y: 0.7 } });
+      }
+    }
 
     updateTodayLog(dayId, (log) => {
       const exSets = log.completedSets[exerciseId] || [];
@@ -619,6 +683,71 @@ export function AppProvider({ children }) {
     });
 
     if (!isCompleted) startRestTimer(restSec);
+  };
+
+  // ---------- עריכת תוכנית האימונים ----------
+
+  const updateWorkoutDays = (updater) => {
+    setData((prev) => ({
+      ...prev,
+      workoutDays: updater(prev.workoutDays || WORKOUT_DAYS),
+    }));
+  };
+
+  const updateExercise = (dayId, exerciseId, updates) => {
+    updateWorkoutDays((days) =>
+      days.map((d) =>
+        d.id !== dayId
+          ? d
+          : {
+              ...d,
+              exercises: d.exercises.map((ex) => (ex.id !== exerciseId ? ex : { ...ex, ...updates })),
+            }
+      )
+    );
+  };
+
+  const addExercise = (dayId, exercise) => {
+    const newEx = {
+      id: 'ex_' + Date.now(),
+      name: exercise.name.trim(),
+      muscle: exercise.muscle?.trim() || 'כללי',
+      sets: Math.max(1, Number(exercise.sets) || 4),
+      reps: String(exercise.reps || '10').trim(),
+      restSec: Number(exercise.restSec) || 90,
+      defaultWeight: Number(exercise.defaultWeight) || 10,
+      tip: exercise.tip?.trim() || '',
+    };
+    updateWorkoutDays((days) =>
+      days.map((d) => (d.id !== dayId ? d : { ...d, exercises: [...d.exercises, newEx] }))
+    );
+  };
+
+  const deleteExercise = (dayId, exerciseId) => {
+    updateWorkoutDays((days) =>
+      days.map((d) =>
+        d.id !== dayId ? d : { ...d, exercises: d.exercises.filter((ex) => ex.id !== exerciseId) }
+      )
+    );
+  };
+
+  const moveExercise = (dayId, exerciseId, direction) => {
+    updateWorkoutDays((days) =>
+      days.map((d) => {
+        if (d.id !== dayId) return d;
+        const idx = d.exercises.findIndex((ex) => ex.id === exerciseId);
+        const target = idx + direction;
+        if (idx < 0 || target < 0 || target >= d.exercises.length) return d;
+        const copy = [...d.exercises];
+        const [item] = copy.splice(idx, 1);
+        copy.splice(target, 0, item);
+        return { ...d, exercises: copy };
+      })
+    );
+  };
+
+  const resetWorkoutPlan = () => {
+    setData((prev) => ({ ...prev, workoutDays: WORKOUT_DAYS }));
   };
 
   const updateSetWeight = (dayId, exerciseId, setIndex, weight, totalSets = 1) => {
@@ -726,11 +855,16 @@ export function AppProvider({ children }) {
 
         activeDayId: selectedDayId,
         setActiveDayId,
+        workoutDays,
         nextDayId,
         todayFinished,
         lastFinished,
         weekWorkoutsCount,
         weekCardioCount,
+        getUserWeeklyStats,
+        getUserPRs,
+        latestPR,
+        clearLatestPR: () => setLatestPR(null),
         getWorkoutLog,
         getPreviousPerformance,
         currentWorkoutLog,
@@ -769,6 +903,11 @@ export function AppProvider({ children }) {
         updateSetWeight,
         updateSetReps,
         finishWorkout,
+        updateExercise,
+        addExercise,
+        deleteExercise,
+        moveExercise,
+        resetWorkoutPlan,
         addMealLog,
         deleteMealLog,
         addWeightLog,

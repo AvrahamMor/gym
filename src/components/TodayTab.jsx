@@ -1,14 +1,23 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
-import { WORKOUT_DAYS } from '../data/initialData';
 import { greeting, hebrewDate } from '../utils/date';
-import { Dumbbell, Flame, Activity, Utensils, Scale, MessageCircle, ChevronLeft, CheckCircle2 } from 'lucide-react';
+import {
+  Dumbbell,
+  Flame,
+  Activity,
+  Utensils,
+  Scale,
+  MessageCircle,
+  ChevronLeft,
+  CheckCircle2,
+  Users,
+} from 'lucide-react';
 
-function ProgressBar({ value, max }) {
+function ProgressBar({ value, max, colorClass = 'bg-accent' }) {
   const pct = max ? Math.min(100, Math.round((value / max) * 100)) : 0;
   return (
     <div className="h-2.5 bg-surface-2 rounded-full overflow-hidden">
-      <div className="h-full bg-accent rounded-full transition-all duration-500" style={{ width: `${pct}%` }} />
+      <div className={`h-full ${colorClass} rounded-full transition-all duration-500`} style={{ width: `${pct}%` }} />
     </div>
   );
 }
@@ -17,18 +26,20 @@ export function TodayTab() {
   const {
     currentProfile,
     currentUserId,
+    workoutDays,
     nextDayId,
     todayFinished,
     getWorkoutLog,
     weekWorkoutsCount,
     weekCardioCount,
+    getUserWeeklyStats,
     todayMeals,
     setActiveDayId,
     setCurrentTab,
   } = useApp();
 
   const name = currentUserId === 'babzi' ? 'באבזי' : 'אברהם';
-  const day = WORKOUT_DAYS.find((d) => d.id === nextDayId) || WORKOUT_DAYS[0];
+  const day = workoutDays.find((d) => d.id === nextDayId) || workoutDays[0];
   const log = getWorkoutLog(day.id);
   const totalSets = day.exercises.reduce((s, e) => s + e.sets, 0);
   const doneSets = day.exercises.reduce((s, e) => s + (log.completedSets?.[e.id]?.length || 0), 0);
@@ -37,6 +48,11 @@ export function TodayTab() {
   const calories = todayMeals.reduce((s, m) => s + (Number(m.calories) || 0), 0);
   const protein = todayMeals.reduce((s, m) => s + (Number(m.protein) || 0), 0);
   const toGoal = (currentProfile.currentWeight - currentProfile.targetWeight).toFixed(1);
+
+  const avrahamStats = getUserWeeklyStats('avraham');
+  const babziStats = getUserWeeklyStats('babzi');
+  const coupleTotalSessions =
+    avrahamStats.workouts + avrahamStats.cardio + babziStats.workouts + babziStats.cardio;
 
   const openWorkout = () => {
     setActiveDayId(day.id);
@@ -108,7 +124,7 @@ export function TodayTab() {
         )}
       </div>
 
-      {/* השבוע */}
+      {/* השבוע שלי */}
       <div className="grid grid-cols-2 gap-3">
         <button onClick={() => setCurrentTab('workout')} className="card p-4 text-right">
           <div className="flex items-center gap-2 text-muted text-sm font-medium">
@@ -130,6 +146,53 @@ export function TodayTab() {
             <span className="text-lg text-muted font-medium"> / 3</span>
           </div>
         </button>
+      </div>
+
+      {/* סיכום זוגי שבועי - יחד השבוע */}
+      <div className="card p-5 space-y-3.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-muted text-sm font-medium">
+            <Users className="w-4 h-4" />
+            יחד השבוע
+          </div>
+          <span className="text-sm font-semibold text-accent">
+            {coupleTotalSessions > 0 ? `${coupleTotalSessions} אימונים משותפים` : 'מתחילים שבוע חדש'}
+          </span>
+        </div>
+
+        <div className="space-y-3">
+          {/* אברהם */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[15px]">
+              <span className="font-bold">אברהם</span>
+              <span className="text-sm text-muted tabular-nums">
+                כוח <b className="text-white">{avrahamStats.workouts}/3</b> · אירובי{' '}
+                <b className="text-white">{avrahamStats.cardio}/3</b>
+              </span>
+            </div>
+            <ProgressBar
+              value={Math.min(3, avrahamStats.workouts) + Math.min(3, avrahamStats.cardio)}
+              max={6}
+              colorClass="bg-emerald-500"
+            />
+          </div>
+
+          {/* באבזי */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[15px]">
+              <span className="font-bold">באבזי ❤️</span>
+              <span className="text-sm text-muted tabular-nums">
+                כוח <b className="text-white">{babziStats.workouts}/3</b> · אירובי{' '}
+                <b className="text-white">{babziStats.cardio}/3</b>
+              </span>
+            </div>
+            <ProgressBar
+              value={Math.min(3, babziStats.workouts) + Math.min(3, babziStats.cardio)}
+              max={6}
+              colorClass="bg-rose-500"
+            />
+          </div>
+        </div>
       </div>
 
       {/* תזונה היום */}
